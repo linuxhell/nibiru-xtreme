@@ -1255,6 +1255,22 @@ impl Engine {
         );
         let finalizing = Instant::now();
         file.flush().await?;
+        // A server may accept the prefix range and then ignore later ranges.
+        // The segmented workers and checkpoint saver have already been joined
+        // before falling back here. Keep their resume state if this GET fails;
+        // discard it only after the full plain GET has passed its length check
+        // and flush, while we still own the destination lock.
+        let (part_path, state_path) = partial_paths(&destination);
+        for path in [state_path, part_path] {
+            if let Err(error) = fs::remove_file(&path).await {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    self.log.warn(
+                        "http.auxiliary_cleanup_failed",
+                        &format!("path={} error={error}", path.display()),
+                    );
+                }
+            }
+        }
         let finalize_ms = finalizing.elapsed().as_millis();
         on_progress(Progress {
             downloaded,
