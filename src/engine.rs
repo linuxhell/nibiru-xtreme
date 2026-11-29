@@ -1262,13 +1262,13 @@ impl Engine {
         // and flush, while we still own the destination lock.
         let (part_path, state_path) = partial_paths(&destination);
         for path in [state_path, part_path] {
-            if let Err(error) = fs::remove_file(&path).await {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    self.log.warn(
-                        "http.auxiliary_cleanup_failed",
-                        &format!("path={} error={error}", path.display()),
-                    );
-                }
+            if let Err(error) = fs::remove_file(&path).await
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                self.log.warn(
+                    "http.auxiliary_cleanup_failed",
+                    &format!("path={} error={error}", path.display()),
+                );
             }
         }
         let finalize_ms = finalizing.elapsed().as_millis();
