@@ -65,6 +65,7 @@ jobs:
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends amule-daemon amule-utils
           python tests/interop_amule.py --binary target/debug/nibiru-xtreme
+          python tests/interop_aich.py --binary target/debug/nibiru-xtreme
           cargo test --locked --test kad_amule -- --nocapture
       - name: Install musl tools
         if: runner.os == 'Linux'

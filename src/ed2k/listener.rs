@@ -23,6 +23,8 @@ const CALLBACK_WAIT: Duration = Duration::from_secs(15);
 pub(crate) struct IncomingPeer {
     stream: PeerStream,
     large: bool,
+    hello: peer::HelloInfo,
+    ip: Option<std::net::Ipv4Addr>,
 }
 type PendingCallback = (u64, oneshot::Sender<IncomingPeer>);
 #[derive(Clone, Default)]
@@ -181,7 +183,7 @@ impl CallbackClient {
             }
         }
         let incoming = incoming.context("Kad callback timed out")?;
-        peer::Peer::from_incoming_tuned(
+        let mut peer = peer::Peer::from_incoming_tuned(
             incoming.stream,
             file,
             incoming.large,
@@ -189,7 +191,10 @@ impl CallbackClient {
             tuning,
             cancel,
         )
-        .await
+        .await?;
+        peer.remote_hello = Some(incoming.hello);
+        peer.remote_ip = incoming.ip;
+        Ok(peer)
     }
     pub(crate) async fn connect_tuned(
         &self,
@@ -220,7 +225,7 @@ impl CallbackClient {
             result=tokio::time::timeout(Duration::from_secs(30),&mut waiter.response)=>result.context("ED2K peer callback timed out")?.context("ED2K callback listener closed")?,
             _=peer::cancelled(&cancel)=>bail!("ED2K transfer cancelled"),
         };
-        peer::Peer::from_incoming_tuned(
+        let mut peer = peer::Peer::from_incoming_tuned(
             incoming.stream,
             file,
             incoming.large,
@@ -228,7 +233,10 @@ impl CallbackClient {
             tuning,
             cancel,
         )
-        .await
+        .await?;
+        peer.remote_hello = Some(incoming.hello);
+        peer.remote_ip = incoming.ip;
+        Ok(peer)
     }
 }
 
@@ -256,6 +264,7 @@ pub struct IncomingListener {
     callbacks: CallbackRegistry,
     uploads: UploadManager,
     obfuscation: Arc<std::sync::atomic::AtomicU8>,
+    source_exchange: super::source_exchange::Registry,
     task: tokio::task::AbortHandle,
 }
 impl Drop for IncomingListener {
@@ -312,6 +321,8 @@ impl IncomingListener {
         let registry = callbacks.clone();
         let shared = shares.clone();
         let upload_manager = uploads.clone();
+        let source_exchange = super::source_exchange::Registry::default();
+        let exchange_for_task = source_exchange.clone();
         let mode = Arc::new(std::sync::atomic::AtomicU8::new(Obfuscation::Prefer.code()));
         let mode_for_task = mode.clone();
         let task = tokio::spawn(async move {
@@ -337,14 +348,14 @@ impl IncomingListener {
                             if *count >= MAX_PER_IP {drop(stream);continue;}
                             *count += 1;
                         }
-                        let active=peers.clone();let id=id.clone();let completed=completed.clone();let registry=registry.clone();let shared=shared.clone();let uploads=upload_manager.clone();let per_ip=per_ip.clone();let mode=mode_for_task.clone();let obfuscated=obfuscated_count.clone();
+                        let active=peers.clone();let id=id.clone();let completed=completed.clone();let registry=registry.clone();let shared=shared.clone();let uploads=upload_manager.clone();let per_ip=per_ip.clone();let mode=mode_for_task.clone();let obfuscated=obfuscated_count.clone();let exchange=exchange_for_task.clone();
                         sessions.spawn(async move {
                             struct Active(Arc<AtomicUsize>);impl Drop for Active {fn drop(&mut self){self.0.fetch_sub(1,Ordering::AcqRel);}}
                             struct PerIp(Arc<Mutex<HashMap<std::net::IpAddr, usize>>>, std::net::IpAddr);
                             impl Drop for PerIp {fn drop(&mut self){if let Ok(mut c)=self.0.lock()&&let Some(n)=c.get_mut(&self.1){*n=n.saturating_sub(1);if *n==0{c.remove(&self.1);}}}}
                             active.fetch_add(1,Ordering::AcqRel);let _active=Active(active);let _ip=PerIp(per_ip,ip);
                             let mode = Obfuscation::from_code(mode.load(Ordering::Acquire));
-                            let _=session(stream,ip,identity,port,mode,obfuscated,id,completed,registry,shared,uploads).await;
+                            let _=session(stream,ip,identity,port,mode,obfuscated,id,completed,registry,shared,uploads,exchange).await;
                         });
                     },
                     _=sessions.join_next(), if !sessions.is_empty()=>{},
@@ -362,6 +373,7 @@ impl IncomingListener {
             callbacks,
             uploads,
             obfuscation: mode,
+            source_exchange,
             task: task.abort_handle(),
         })
     }
@@ -370,6 +382,9 @@ impl IncomingListener {
     }
     pub fn callbacks(&self) -> CallbackRegistry {
         self.callbacks.clone()
+    }
+    pub fn source_exchange(&self) -> super::source_exchange::Registry {
+        self.source_exchange.clone()
     }
     /// Upload slots, queue, limits and statistics of this listener.
     /// Whether incoming connections may be plain, obfuscated or must be obfuscated.
@@ -406,6 +421,7 @@ async fn session(
     callbacks: CallbackRegistry,
     shares: ShareRegistry,
     uploads: UploadManager,
+    source_exchange: super::source_exchange::Registry,
 ) -> Result<()> {
     // The obfuscation handshake (when the peer starts one) is part of the time-boxed exchange.
     let mut stream = tokio::time::timeout(
@@ -438,10 +454,16 @@ async fn session(
         let _ = sender.send(IncomingPeer {
             stream,
             large: hello.large,
+            hello,
+            ip: if let std::net::IpAddr::V4(ip) = ip {
+                Some(ip)
+            } else {
+                None
+            },
         });
         return Ok(());
     }
-    upload::serve(stream, ip, hello, shares, uploads).await
+    upload::serve(stream, ip, hello, shares, uploads, source_exchange).await
 }
 
 #[cfg(test)]
@@ -455,9 +477,14 @@ mod tests {
             TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, listener.status().tcp_port))
                 .await
                 .unwrap();
-        peer::send(&mut client, 0xe3, 1, &peer::hello([4; 16], 123))
-            .await
-            .unwrap();
+        peer::send(
+            &mut client,
+            0xe3,
+            1,
+            &peer::legacy_hello_fixture([4; 16], 123),
+        )
+        .await
+        .unwrap();
         let (protocol, op, answer) = peer::frame(&mut client).await.unwrap();
         assert_eq!((protocol, op), (0xe3, 0x4c));
         assert_eq!(&answer[..16], &[3; 16]);
@@ -498,6 +525,7 @@ mod tests {
         let control = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let control_port = control.local_addr().unwrap().port();
         let file = FileLink {
+            aich: None,
             name: "callback.txt".into(),
             size: 3,
             hash: crate::ed2k::file::digest(b"abc"),
@@ -517,17 +545,27 @@ mod tests {
             let mut wrong = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
                 .await
                 .unwrap();
-            peer::send(&mut wrong, 0xe3, 1, &peer::hello([4; 16], 124))
-                .await
-                .unwrap();
+            peer::send(
+                &mut wrong,
+                0xe3,
+                1,
+                &peer::legacy_hello_fixture([4; 16], 124),
+            )
+            .await
+            .unwrap();
             peer::frame(&mut wrong).await.unwrap();
             drop(wrong);
             let mut client = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
                 .await
                 .unwrap();
-            peer::send(&mut client, 0xe3, 1, &peer::hello([4; 16], 123))
-                .await
-                .unwrap();
+            peer::send(
+                &mut client,
+                0xe3,
+                1,
+                &peer::legacy_hello_fixture([4; 16], 123),
+            )
+            .await
+            .unwrap();
             peer::frame(&mut client).await.unwrap();
             assert_eq!(peer::frame(&mut client).await.unwrap().1, 0x58);
             let mut name = served.hash.to_vec();
@@ -564,6 +602,8 @@ mod tests {
             callbacks: Some(CallbackClient::new(connection, listener.callbacks())),
             events: None,
             late_sources: None,
+            source_exchange: None,
+            ip_filter: None,
         };
         let directory = tempfile::tempdir().unwrap();
         let source = FileSource {
@@ -596,6 +636,7 @@ mod tests {
         let listener = IncomingListener::bind([3; 16], 0).await.unwrap();
         let port = listener.status().tcp_port;
         let file = FileLink {
+            aich: None,
             name: "kad.txt".into(),
             size: 3,
             hash: crate::ed2k::file::digest(b"abc"),
@@ -622,9 +663,14 @@ mod tests {
             let mut client = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
                 .await
                 .unwrap();
-            peer::send(&mut client, 0xe3, 1, &peer::hello(source_hash, 5))
-                .await
-                .unwrap();
+            peer::send(
+                &mut client,
+                0xe3,
+                1,
+                &peer::legacy_hello_fixture(source_hash, 5),
+            )
+            .await
+            .unwrap();
             peer::frame(&mut client).await.unwrap();
             assert_eq!(peer::frame(&mut client).await.unwrap().1, 0x58);
             let mut name = served.hash.to_vec();
@@ -661,6 +707,8 @@ mod tests {
             )),
             events: None,
             late_sources: None,
+            source_exchange: None,
+            ip_filter: None,
         };
         let source = FileSource {
             client_id: 1,

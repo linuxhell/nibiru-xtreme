@@ -439,6 +439,11 @@ impl Ed2kService {
                 obfuscation,
                 events: None,
                 late_sources: None,
+                source_exchange: self
+                    .listener
+                    .get()
+                    .map(|listener| listener.source_exchange()),
+                ip_filter: None,
             },
             cancel.clone(),
             |p: TransferProgress| {
@@ -627,6 +632,7 @@ mod tests {
         let control = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let control_port = control.local_addr().unwrap().port();
         let file = FileLink {
+            aich: None,
             name: "callback.txt".into(),
             size: 3,
             hash: crate::ed2k::file::digest(b"abc"),
@@ -669,9 +675,14 @@ mod tests {
             let mut client = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
                 .await
                 .unwrap();
-            peer::send(&mut client, 0xe3, 1, &peer::hello([4; 16], 123))
-                .await
-                .unwrap();
+            peer::send(
+                &mut client,
+                0xe3,
+                1,
+                &peer::legacy_hello_fixture([4; 16], 123),
+            )
+            .await
+            .unwrap();
             peer::frame(&mut client).await.unwrap();
             assert_eq!(peer::frame(&mut client).await.unwrap().1, 0x58);
             let mut name = served.hash.to_vec();

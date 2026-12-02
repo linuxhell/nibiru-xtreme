@@ -1,5 +1,6 @@
 //! Native ED2K/Kad building blocks. This module never launches aMule.
 //! Implemented independently against the on-wire formats; see docs/protocols.md.
+pub mod aich;
 pub(crate) mod file;
 pub mod ip_filter;
 mod kad;
@@ -11,6 +12,7 @@ pub mod obfuscation;
 pub(crate) mod peer;
 mod server;
 mod share;
+pub mod source_exchange;
 pub(crate) mod transfer;
 mod upload;
 

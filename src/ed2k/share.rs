@@ -24,6 +24,7 @@ pub struct SharedFile {
     pub path: PathBuf,
     pub link: FileLink,
     pub part_hashes: Vec<[u8; 16]>,
+    pub aich: Arc<super::aich::AichHashSet>,
     /// Modification time (nanoseconds since the Unix epoch) when the file was hashed.
     pub mtime_ns: u128,
     priority: Arc<AtomicU8>,
@@ -48,6 +49,8 @@ pub struct CachedShare {
     pub name: String,
     pub hash: String,
     pub part_hashes: Vec<String>,
+    #[serde(default)]
+    pub aich: Option<super::aich::AichHashSet>,
 }
 
 /// What a rescan found.
@@ -114,18 +117,22 @@ pub fn hash_shared_file(path: &Path) -> Result<SharedFile> {
 
     let mut input = std::fs::File::open(&canonical)?;
     let mut hashes = Vec::new();
+    let mut aich_parts = Vec::new();
     let mut remaining = size;
     let mut buffer = vec![0_u8; 1024 * 1024];
     while remaining > 0 {
         let part_len = remaining.min(PART_SIZE);
         let mut part_remaining = part_len;
         let mut hasher = Md4::new();
+        let mut aich = super::aich::PartHasher::default();
         while part_remaining > 0 {
             let want = buffer.len().min(part_remaining as usize);
             input.read_exact(&mut buffer[..want])?;
             hasher.update(&buffer[..want]);
+            aich.update(&buffer[..want]);
             part_remaining -= want as u64;
         }
+        aich_parts.push(super::aich::part_hash(size, hashes.len(), aich.finish())?);
         hashes.push(<[u8; 16]>::from(hasher.finalize()));
         remaining -= part_len;
     }
@@ -137,7 +144,13 @@ pub fn hash_shared_file(path: &Path) -> Result<SharedFile> {
     } else {
         digest(&hashes.concat())
     };
-    let link = FileLink { name, size, hash };
+    let aich = super::aich::AichHashSet::new(size, aich_parts)?;
+    let link = FileLink {
+        name,
+        size,
+        hash,
+        aich: Some(aich.root()?),
+    };
     if FileLink::parse(&link.link())? != link {
         bail!("shared file descriptor failed ED2K validation");
     }
@@ -145,6 +158,7 @@ pub fn hash_shared_file(path: &Path) -> Result<SharedFile> {
         path: canonical,
         link,
         part_hashes: hashes,
+        aich: Arc::new(aich),
         mtime_ns: mtime_ns(&metadata),
         priority: Arc::new(AtomicU8::new(PRIORITY_NORMAL)),
     })
@@ -167,6 +181,7 @@ impl SharedFile {
             name: self.link.name.clone(),
             hash: self.link.hash_hex(),
             part_hashes: self.part_hashes.iter().map(|h| hex(h)).collect(),
+            aich: Some(self.aich.as_ref().clone()),
         }
     }
 
@@ -196,10 +211,15 @@ impl SharedFile {
         if part_hashes.len() != expected_parts || root != hash {
             return None;
         }
+        let aich = cached.aich.clone()?;
+        if aich.size != cached.size {
+            return None;
+        }
         let link = FileLink {
             name: cached.name.clone(),
             size: cached.size,
             hash,
+            aich: Some(aich.root().ok()?),
         };
         if FileLink::parse(&link.link()).ok()? != link {
             return None;
@@ -208,6 +228,7 @@ impl SharedFile {
             path: canonical,
             link,
             part_hashes,
+            aich: Arc::new(aich),
             mtime_ns: mtime_ns(&metadata),
             priority: Arc::new(AtomicU8::new(PRIORITY_NORMAL)),
         })

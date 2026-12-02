@@ -273,6 +273,7 @@ async fn main() -> Result<()> {
                         "http3_auto": cfg!(feature = "http3"),
                         "bittorrent": true, "ed2k_library": true,
                         "ed2k_rpc": true, "ed2k_multi_source": true, "bt_lsd": true,
+                        "ed2k_aich": true, "ed2k_source_exchange": true,
                         "bt_holepunch": true,
                         "ftp_resume": cfg!(feature = "ftp"),
                         "sftp_resume": cfg!(feature = "sftp"),

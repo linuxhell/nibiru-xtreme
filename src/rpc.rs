@@ -389,6 +389,8 @@ impl RpcServer {
                     "Resume",
                     "BLAKE3-Partial-Integrity",
                     "Origin-Capacity-Profiles",
+                    "Metalink",
+                    "Metalink-HTTP-Mirrors",
                 ];
                 if self.bt.is_some() {
                     features.extend([
@@ -419,7 +421,7 @@ impl RpcServer {
                     }
                 }
                 if self.ed2k.is_some() {
-                    features.extend(["ED2K", "Kad2-sources"]);
+                    features.extend(["ED2K", "Kad2-sources", "AICH", "Source-Exchange"]);
                 }
                 if cfg!(feature = "ftp") {
                     features.extend(["FTP", "FTPS"]);

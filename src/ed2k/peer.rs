@@ -145,6 +145,17 @@ pub(crate) fn hello(hash: [u8; 16], client_id: u32) -> Vec<u8> {
     hello_with_port(hash, client_id, 0)
 }
 
+/// Old-client fixtures intentionally do not implement newer optional protocol extensions.
+#[cfg(test)]
+pub(crate) fn legacy_hello_fixture(hash: [u8; 16], client_id: u32) -> Vec<u8> {
+    let mut data = hello(hash, client_id);
+    for (tag, value) in [(0xfa, (1_u32 << 28) | (1 << 20) | 4), (0xfe, 1 << 4)] {
+        let at = data.windows(4).position(|w| w == [3, 1, 0, tag]).unwrap() + 4;
+        data[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    data
+}
+
 pub(crate) fn hello_with_port(hash: [u8; 16], client_id: u32, tcp_port: u16) -> Vec<u8> {
     let mut data = vec![16];
     data.extend(hash);
@@ -156,10 +167,14 @@ pub(crate) fn hello_with_port(hash: [u8; 16], client_id: u32, tcp_port: u16) -> 
     data.extend((name.len() as u16).to_le_bytes());
     data.extend(name);
     number(&mut data, 0x11, 60);
-    // Unicode + compression + no shared-file listing. Do not advertise Kad,
-    // secure identification, obfuscation, source exchange or multipackets.
-    number(&mut data, 0xfa, (1 << 28) | (1 << 20) | 4);
-    number(&mut data, 0xfe, 1 << 4); // 64-bit file offsets.
+    // AICH v1, SX1 v3, Unicode, compression and no shared-file listing.
+    // Kad, secure identification and multipackets are not advertised here.
+    number(
+        &mut data,
+        0xfa,
+        (1 << 29) | (1 << 28) | (1 << 20) | (3 << 12) | 4,
+    );
+    number(&mut data, 0xfe, (1 << 10) | (1 << 4)); // SX2 and 64-bit offsets.
     data.extend([0; 6]);
     data
 }
@@ -170,6 +185,9 @@ pub(crate) struct HelloInfo {
     pub client_id: u32,
     pub name: String,
     pub large: bool,
+    pub aich: bool,
+    pub source_exchange: u8,
+    pub sx2: bool,
 }
 
 /// Parses a hello body that starts at the user hash (after the hash-size byte).
@@ -183,10 +201,18 @@ pub(crate) fn parse_hello(data: &[u8]) -> Result<HelloInfo> {
         bail!("too many peer hello tags");
     }
     let mut large = false;
+    let (mut aich, mut source_exchange, mut sx2) = (false, 0, false);
     let mut name = String::new();
     for _ in 0..count {
         match tag(&mut reader)? {
-            (0xfe, Value::Number(bits)) => large = bits & (1 << 4) != 0,
+            (0xfe, Value::Number(bits)) => {
+                large = bits & (1 << 4) != 0;
+                sx2 = bits & (1 << 10) != 0;
+            }
+            (0xfa, Value::Number(bits)) => {
+                aich = (bits >> 29) & 7 != 0;
+                source_exchange = ((bits >> 12) & 15) as u8;
+            }
             (0x01, Value::Text(text)) => name = text.chars().take(64).collect(),
             _ => {}
         }
@@ -200,10 +226,10 @@ pub(crate) fn parse_hello(data: &[u8]) -> Result<HelloInfo> {
         client_id,
         name,
         large,
+        aich,
+        source_exchange,
+        sx2,
     })
-}
-pub(crate) fn hello_answer(data: &[u8]) -> Result<bool> {
-    Ok(parse_hello(data)?.large)
 }
 
 type PartMetadata = (Vec<bool>, Vec<[u8; 16]>);
@@ -298,6 +324,20 @@ pub(crate) struct Peer {
     parts: Vec<bool>,
     large: bool,
     cancel: Arc<AtomicBool>,
+    pub remote_hello: Option<HelloInfo>,
+    extensions: Option<Extensions>,
+    pub root_candidate: Option<super::aich::Hash>,
+    pub remote_ip: Option<std::net::Ipv4Addr>,
+}
+
+struct Extensions {
+    remote: std::net::Ipv4Addr,
+    registry: super::source_exchange::Registry,
+    discovered: tokio::sync::mpsc::Sender<FileSource>,
+    filter: Option<Arc<super::ip_filter::IpFilter>>,
+    requested: Option<(u8, bool, std::time::Instant)>,
+    root_requested: bool,
+    last_answer: Option<std::time::Instant>,
 }
 impl Peer {
     /// Connects, obfuscating when the mode and the source allow it. In `Prefer` mode a failed
@@ -410,21 +450,25 @@ impl Peer {
                 None => PeerStream::Plain(stream),
             };
             send(&mut stream, 0xe3, 1, &hello(identity, client_id)).await?;
-            let large = loop {
+            let info = loop {
                 let (protocol, op, data) = frame(&mut stream).await?;
                 match (protocol, op) {
-                    (0xe3, 0x4c) => break hello_answer(&data)?,
+                    (0xe3, 0x4c) => break parse_hello(&data)?,
                     (0xc5, 1) => send(&mut stream, 0xc5, 2, &[60, 1, 0, 0, 0, 0]).await?,
                     _ => {}
                 }
             };
-            Ok::<_, anyhow::Error>((stream, large))
+            Ok::<_, anyhow::Error>((stream, info))
         };
-        let (stream, large) = tokio::select! {
+        let (stream, info) = tokio::select! {
             result=tokio::time::timeout(Duration::from_secs(30),open)=>result.context(HandshakeTimedOut)??,
             _=cancelled(&cancel)=>bail!("ED2K transfer cancelled"),
         };
-        Self::from_incoming_tuned(stream, file, large, known, tuning, cancel).await
+        let mut peer =
+            Self::from_incoming_tuned(stream, file, info.large, known, tuning, cancel).await?;
+        peer.remote_hello = Some(info);
+        peer.remote_ip = Some(host);
+        Ok(peer)
     }
     pub(crate) async fn from_incoming_tuned(
         mut stream: PeerStream,
@@ -445,12 +489,221 @@ impl Peer {
             parts,
             hashes,
             cancel,
+            remote_hello: None,
+            extensions: None,
+            root_candidate: None,
+            remote_ip: None,
         })
     }
+    pub async fn enable_extensions(
+        &mut self,
+        remote: std::net::Ipv4Addr,
+        registry: super::source_exchange::Registry,
+        discovered: tokio::sync::mpsc::Sender<FileSource>,
+        filter: Option<Arc<super::ip_filter::IpFilter>>,
+    ) -> Result<()> {
+        let mut extensions = Extensions {
+            remote,
+            registry,
+            discovered,
+            filter,
+            requested: None,
+            root_requested: false,
+            last_answer: None,
+        };
+        if let Some(info) = &self.remote_hello {
+            if info.sx2 || info.source_exchange > 0 {
+                let version = if info.sx2 {
+                    4
+                } else {
+                    info.source_exchange.min(4)
+                };
+                let mut request = self.file.hash.to_vec();
+                if info.sx2 {
+                    request.extend([version, 0, 0]);
+                }
+                send(
+                    &mut self.stream,
+                    0xc5,
+                    if info.sx2 { 0x83 } else { 0x81 },
+                    &request,
+                )
+                .await?;
+                extensions.requested = Some((version, info.sx2, std::time::Instant::now()));
+            }
+            if info.aich && self.file.aich.is_none() {
+                send(&mut self.stream, 0xc5, 0x9e, &self.file.hash).await?;
+                extensions.root_requested = true;
+            }
+        }
+        self.extensions = Some(extensions);
+        Ok(())
+    }
+
+    async fn control(&mut self, protocol: u8, op: u8, data: &[u8]) -> Result<bool> {
+        if protocol != 0xc5 {
+            return Ok(false);
+        }
+        let Some(ext) = self.extensions.as_mut() else {
+            return Ok(false);
+        };
+        match op {
+            0x82 | 0x84 => {
+                let (version, sx2, at) = ext
+                    .requested
+                    .take()
+                    .context("unsolicited ED2K source exchange answer")?;
+                anyhow::ensure!(
+                    sx2 == (op == 0x84) && at.elapsed() <= Duration::from_secs(60),
+                    "source exchange answer does not match request"
+                );
+                let sources = super::source_exchange::decode(
+                    data,
+                    &self.file.hash,
+                    version,
+                    sx2,
+                    ext.remote,
+                )?;
+                for source in sources {
+                    if source.host.is_some_and(|ip| {
+                        ext.filter.as_ref().is_some_and(|filter| filter.blocks(ip))
+                    }) {
+                        continue;
+                    }
+                    let _ = ext.discovered.try_send(source);
+                }
+                Ok(true)
+            }
+            0x81 | 0x83 => {
+                let sx2 = op == 0x83;
+                anyhow::ensure!(
+                    data.len() == if sx2 { 19 } else { 16 } && data[..16] == self.file.hash,
+                    "invalid source exchange request"
+                );
+                let version = if sx2 {
+                    anyhow::ensure!(
+                        data[16] > 0 && data[17..] == [0, 0],
+                        "unsupported source exchange options"
+                    );
+                    data[16].min(4)
+                } else {
+                    self.remote_hello
+                        .as_ref()
+                        .map_or(1, |h| h.source_exchange.clamp(1, 4))
+                };
+                if ext
+                    .last_answer
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(30))
+                {
+                    return Ok(true);
+                }
+                ext.last_answer = Some(std::time::Instant::now());
+                let sources: Vec<_> = ext
+                    .registry
+                    .sources(&self.file.hash)
+                    .into_iter()
+                    .filter(|source| {
+                        source.host.is_none_or(|ip| {
+                            ext.filter.as_ref().is_none_or(|filter| !filter.blocks(ip))
+                        })
+                    })
+                    .collect();
+                let answer = super::source_exchange::encode(
+                    &self.file.hash,
+                    &sources,
+                    version,
+                    sx2,
+                    ext.remote,
+                )?;
+                send(
+                    &mut self.stream,
+                    0xc5,
+                    if sx2 { 0x84 } else { 0x82 },
+                    &answer,
+                )
+                .await?;
+                Ok(true)
+            }
+            0x9f => {
+                anyhow::ensure!(
+                    ext.root_requested && data.len() == 36 && data[..16] == self.file.hash,
+                    "unsolicited or invalid AICH root answer"
+                );
+                ext.root_requested = false;
+                self.root_candidate = Some(data[16..].try_into()?);
+                Ok(true)
+            }
+            // We cannot produce a recovery tree for a partial download. A failed answer is
+            // explicit; complete shared files are handled by the upload service.
+            0x9b => {
+                anyhow::ensure!(
+                    data.len() == 38 && data[..16] == self.file.hash,
+                    "invalid AICH recovery request"
+                );
+                send(&mut self.stream, 0xc5, 0x9c, &self.file.hash).await?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    pub async fn finish_source_exchange(&mut self) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while self
+            .extensions
+            .as_ref()
+            .is_some_and(|ext| ext.requested.is_some())
+        {
+            let answer = tokio::time::timeout_at(deadline, frame(&mut self.stream)).await;
+            let Ok(Ok((protocol, op, data))) = answer else {
+                break;
+            };
+            if self.control(protocol, op, &data).await.is_err() {
+                break;
+            }
+        }
+    }
+
+    pub async fn recovery(
+        &mut self,
+        index: usize,
+        trusted: super::aich::Hash,
+    ) -> Result<Vec<super::aich::Hash>> {
+        anyhow::ensure!(
+            self.remote_hello.as_ref().is_some_and(|h| h.aich),
+            "peer does not advertise AICH"
+        );
+        anyhow::ensure!(index < self.file.part_count(), "AICH part outside file");
+        let mut request = self.file.hash.to_vec();
+        request.extend((index as u16).to_le_bytes());
+        request.extend(trusted);
+        send(&mut self.stream, 0xc5, 0x9b, &request).await?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let (protocol, op, answer) = tokio::time::timeout_at(deadline, self.receive())
+                .await
+                .context("AICH recovery response timed out")??;
+            if protocol == 0xc5 && op == 0x9c {
+                anyhow::ensure!(
+                    answer.len() >= 38
+                        && answer[..16] == self.file.hash
+                        && answer[16..18] == (index as u16).to_le_bytes()
+                        && answer[18..38] == trusted,
+                    "AICH response does not match request"
+                );
+                return super::aich::verify_recovery(self.file.size, index, trusted, &answer[38..]);
+            }
+        }
+    }
     async fn receive(&mut self) -> Result<(u8, u8, Vec<u8>)> {
-        tokio::select! {
-            result=tokio::time::timeout(Duration::from_secs(30),frame(&mut self.stream))=>result.context("ED2K peer read timed out")?,
-            _=cancelled(&self.cancel)=>bail!("ED2K transfer cancelled"),
+        loop {
+            let (protocol, op, data) = tokio::select! {
+                result=tokio::time::timeout(Duration::from_secs(30),frame(&mut self.stream))=>result.context("ED2K peer read timed out")??,
+                _=cancelled(&self.cancel)=>bail!("ED2K transfer cancelled"),
+            };
+            if !self.control(protocol, op, &data).await? {
+                return Ok((protocol, op, data));
+            }
         }
     }
     pub fn has_part(&self, index: usize) -> bool {
@@ -476,6 +729,9 @@ impl Peer {
                     result.context(QueueWaitTimedOut)??,
                 _ = cancelled(&self.cancel) => bail!("ED2K transfer cancelled"),
             };
+            if self.control(protocol, op, &data).await? {
+                continue;
+            }
             match (protocol, op) {
                 (0xe3, 0x55) => return Ok(()),
                 (0xe3, 0x48 | 0x57) => bail!("peer upload slot unavailable"),
@@ -663,6 +919,7 @@ mod tests {
         let mut hashes = vec![[1; 16]; index];
         hashes.push(digest(bytes));
         let file = FileLink {
+            aich: None,
             name: "large.bin".into(),
             size: offset + 3,
             hash: digest(&hashes.concat()),

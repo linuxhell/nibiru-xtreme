@@ -11,6 +11,8 @@ pub struct FileLink {
     pub name: String,
     pub size: u64,
     pub hash: [u8; 16],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aich: Option<super::aich::Hash>,
 }
 impl FileLink {
     pub fn parse(link: &str) -> Result<Self> {
@@ -18,12 +20,19 @@ impl FileLink {
             bail!("invalid ED2K file link");
         }
         let fields: Vec<_> = link.split('|').collect();
-        if fields.len() != 6 || fields[0] != "ed2k://" || fields[1] != "file" || fields[5] != "/" {
+        if !(6..=7).contains(&fields.len())
+            || fields[0] != "ed2k://"
+            || fields[1] != "file"
+            || fields.last() != Some(&"/")
+        {
             bail!("expected a standard ED2K file link");
         }
         let name = percent_encoding::percent_decode_str(fields[2])
             .decode_utf8()?
             .into_owned();
+        if fields.len() == 7 && !fields[5].starts_with("h=") {
+            bail!("invalid ED2K AICH extension");
+        }
         if name.len() > 240 || !crate::file_names::portable_component(&name) {
             bail!("ED2K filename is not a safe single filename");
         }
@@ -39,6 +48,17 @@ impl FileLink {
             name,
             size,
             hash: super::server::file_hash(fields[4])?,
+            aich: fields
+                .get(5)
+                .filter(|value| **value != "/")
+                .map(|value| {
+                    super::aich::decode_root(
+                        value
+                            .strip_prefix("h=")
+                            .ok_or_else(|| anyhow::anyhow!("unsupported ED2K link extension"))?,
+                    )
+                })
+                .transpose()?,
         })
     }
     pub fn hash_hex(&self) -> String {
@@ -47,7 +67,16 @@ impl FileLink {
     pub fn link(&self) -> String {
         let name =
             percent_encoding::utf8_percent_encode(&self.name, percent_encoding::NON_ALPHANUMERIC);
-        format!("ed2k://|file|{name}|{}|{}|/", self.size, self.hash_hex())
+        let aich = self
+            .aich
+            .as_ref()
+            .map(|hash| format!("h={}|", super::aich::encode_root(hash)))
+            .unwrap_or_default();
+        format!(
+            "ed2k://|file|{name}|{}|{}|{aich}/",
+            self.size,
+            self.hash_hex()
+        )
     }
     pub fn part_count(&self) -> usize {
         self.size.div_ceil(PART_SIZE) as usize
@@ -131,6 +160,7 @@ mod tests {
         let empty = digest(&[]);
         let root = digest(&[first, empty].concat());
         let file = FileLink {
+            aich: None,
             name: "test".into(),
             size: PART_SIZE,
             hash: root,
@@ -140,6 +170,7 @@ mod tests {
         assert!(file.validate_hashset(vec![first]).is_err());
         assert!(file.validate_hashset(vec![first, [0; 16]]).is_err());
         let file = FileLink {
+            aich: None,
             name: "test".into(),
             size: PART_SIZE + 1,
             hash: root,

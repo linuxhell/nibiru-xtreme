@@ -354,6 +354,8 @@ async fn fetch(
             obfuscation: mode,
             events: None,
             late_sources: None,
+            source_exchange: None,
+            ip_filter: None,
         },
         Arc::new(AtomicBool::new(false)),
         |_| {},

@@ -98,6 +98,11 @@ pub enum TransferEvent {
         error: String,
         elapsed_ms: u64,
     },
+    AichRecovered {
+        index: usize,
+        preserved_blocks: usize,
+        missing_blocks: usize,
+    },
 }
 pub type EventSink = Arc<dyn Fn(TransferEvent) + Send + Sync>;
 
@@ -110,6 +115,8 @@ pub struct TransferOptions {
     pub callbacks: Option<super::CallbackClient>,
     pub obfuscation: super::obfuscation::Obfuscation,
     pub events: Option<EventSink>,
+    pub source_exchange: Option<super::source_exchange::Registry>,
+    pub ip_filter: Option<Arc<super::ip_filter::IpFilter>>,
 }
 
 /// The dominant reason a transfer could not finish in this attempt.
@@ -215,6 +222,8 @@ pub async fn download_from_sources(
             obfuscation: super::obfuscation::Obfuscation::Prefer,
             events: None,
             late_sources: None,
+            source_exchange: None,
+            ip_filter: None,
         },
         cancel,
         progress,
@@ -317,6 +326,8 @@ pub async fn download_with_tuning(
     })
     .await??;
     let disk = tokio::fs::File::from_std(disk);
+    let (discovered, mut discovery) = tokio::sync::mpsc::channel(64);
+    let exchange = options.source_exchange.clone().unwrap_or_default();
     let context = Context_ {
         file,
         options: &options,
@@ -329,14 +340,18 @@ pub async fn download_with_tuning(
             complete: vec![false; file.part_count()],
             open: std::collections::HashMap::new(),
             solo: std::collections::HashSet::new(),
+            checking: std::collections::HashSet::new(),
             verified: 0,
             scanned: false,
             hashes: saved_hashes.map(Arc::new),
             hashset_path,
             outcomes: Outcomes::default(),
             last_error: None,
+            root_votes: super::aich::RootVotes::default(),
         }),
         tuning,
+        discovered,
+        exchange,
     };
     // With a hashset on disk the partial file can be checked before any peer answers, so the
     // progress shown on resume is real from the start.
@@ -347,8 +362,15 @@ pub async fn download_with_tuning(
         context.emit(TransferStage::Connecting, &None, None);
     }
     // Bounded attempt count avoids unbounded connections to a server-supplied list.
-    let usable =
-        |s: &FileSource| (s.host.is_some() && !s.requires_callback) || options.callbacks.is_some();
+    let usable = |s: &FileSource| {
+        ((s.host.is_some() && !s.requires_callback) || options.callbacks.is_some())
+            && s.host.is_none_or(|ip| {
+                options
+                    .ip_filter
+                    .as_ref()
+                    .is_none_or(|filter| !filter.blocks(ip))
+            })
+    };
     let key = |s: &FileSource| format!("{:?}:{}:{}", s.host, s.port, s.client_id);
     let mut tried: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut queue: Vec<FileSource> = sources
@@ -360,6 +382,11 @@ pub async fn download_with_tuning(
     tried.extend(queue.iter().map(key));
     let shared_context = &context;
     for _ in 0..MAX_ROUNDS {
+        while let Ok(source) = discovery.try_recv() {
+            if usable(&source) && tried.len() < 32 && tried.insert(key(&source)) {
+                queue.push(source);
+            }
+        }
         if context.all_complete() || (queue.is_empty() && late.is_none()) {
             break;
         }
@@ -368,6 +395,11 @@ pub async fn download_with_tuning(
         // Sources that delivered parts get another connection next round (they may have dropped
         // mid-part); sources that delivered nothing are not retried.
         loop {
+            while let Ok(source) = discovery.try_recv() {
+                if usable(&source) && tried.len() < 32 && tried.insert(key(&source)) {
+                    pending.push_back(source);
+                }
+            }
             while running.len() < MAX_PARALLEL_PEERS && !context.all_complete() {
                 match pending.pop_front() {
                     Some(source) => running.push(shared_context.work_tagged(source)),
@@ -396,6 +428,8 @@ pub async fn download_with_tuning(
                 }
             }
             tokio::select! {
+                found = discovery.recv() => if let Some(source) = found
+                    && usable(&source) && tried.len() < 32 && tried.insert(key(&source)) { pending.push_back(source); },
                 finished = running.next() => {
                     let Some((source, result)) = finished else {
                         continue;
@@ -434,7 +468,17 @@ pub async fn download_with_tuning(
     disk.sync_all().await?;
     let disk = disk.into_std().await;
     let target_clone = target.clone();
+    let (aich_expected, file_size) = (file.aich, file.size);
     tokio::task::spawn_blocking(move || -> Result<()> {
+        if let Some(expected) = aich_expected {
+            use std::io::Seek;
+            let mut input = disk.try_clone()?;
+            input.seek(std::io::SeekFrom::Start(0))?;
+            anyhow::ensure!(
+                super::aich::hash_reader(file_size, &mut input)?.root()? == expected,
+                "completed ED2K file does not match the link's AICH root"
+            );
+        }
         let temporary =
             tempfile::NamedTempFile::from_parts(disk, tempfile::TempPath::try_from_path(stage)?);
         match temporary.persist_noclobber(target_clone) {
@@ -488,6 +532,7 @@ struct PartBuf {
     opener: String,
     started: std::time::Instant,
     contributors: Vec<String>,
+    authenticated: Option<Vec<super::aich::Hash>>,
 }
 
 /// One block to fetch: part, block number, absolute byte range.
@@ -507,6 +552,7 @@ struct Shared {
     /// Parts whose blocks came from several peers and failed verification: they are fetched again
     /// by one peer at a time, so the peer that sends bad data can be told apart.
     solo: std::collections::HashSet<usize>,
+    checking: std::collections::HashSet<usize>,
     verified: u64,
     scanned: bool,
     /// A hashset already authenticated against the link: from disk or from the first peer that sent it.
@@ -514,6 +560,7 @@ struct Shared {
     hashset_path: PathBuf,
     outcomes: Outcomes,
     last_error: Option<String>,
+    root_votes: super::aich::RootVotes,
 }
 
 /// Reads the saved hashset, accepting it only if it still authenticates against the link.
@@ -559,9 +606,16 @@ struct Context_<'a> {
     /// Signalled when a part is completed or given back, so idle peers re-check what is left.
     changed: tokio::sync::Notify,
     tuning: Tuning,
+    discovered: tokio::sync::mpsc::Sender<FileSource>,
+    exchange: super::source_exchange::Registry,
 }
 
 impl Context_<'_> {
+    fn note_root(&self, peer: &Peer) {
+        if let (Some(ip), Some(root)) = (peer.remote_ip, peer.root_candidate) {
+            self.shared.lock().unwrap().root_votes.note(ip, root);
+        }
+    }
     fn all_complete(&self) -> bool {
         self.shared.lock().unwrap().complete.iter().all(|v| *v)
     }
@@ -747,8 +801,12 @@ impl Context_<'_> {
             return Some(geometry(index, block, len, false));
         }
         let last_len = self.file.part_len(shared.complete.len().saturating_sub(1));
-        let fresh = preview_order(shared.complete.len(), last_len)
-            .find(|i| !shared.complete[*i] && !shared.open.contains_key(i) && peer.has_part(*i));
+        let fresh = preview_order(shared.complete.len(), last_len).find(|i| {
+            !shared.complete[*i]
+                && !shared.open.contains_key(i)
+                && !shared.checking.contains(i)
+                && peer.has_part(*i)
+        });
         if let Some(index) = fresh {
             let len = self.file.part_len(index);
             let blocks = len.div_ceil(BLOCK_SIZE as usize);
@@ -760,6 +818,7 @@ impl Context_<'_> {
                 opener: label.to_owned(),
                 started: std::time::Instant::now(),
                 contributors: Vec::new(),
+                authenticated: None,
             };
             part.asked_at[0] = Some(std::time::Instant::now());
             shared.open.insert(index, part);
@@ -864,11 +923,24 @@ impl Context_<'_> {
         self.changed.notify_waiters();
     }
     /// Stores a block. When it was the last one, returns the whole part to verify and write.
-    fn put_block(&self, work: &Work, bytes: &[u8], label: &str) -> Option<(Vec<u8>, usize, u64)> {
+    fn put_block(
+        &self,
+        work: &Work,
+        bytes: &[u8],
+        label: &str,
+    ) -> Result<Option<(Vec<u8>, usize, u64)>> {
         let mut shared = self.shared.lock().unwrap();
-        let part = shared.open.get_mut(&work.index)?;
+        let Some(part) = shared.open.get_mut(&work.index) else {
+            return Ok(None);
+        };
         if part.have[work.block] || bytes.len() != (work.end - work.from) as usize {
-            return None;
+            return Ok(None);
+        }
+        if let Some(hashes) = &part.authenticated {
+            anyhow::ensure!(
+                hashes.get(work.block) == Some(&super::aich::digest(bytes)),
+                "AICH block failed SHA-1 verification"
+            );
         }
         let offset = work.block * BLOCK_SIZE as usize;
         part.data[offset..offset + bytes.len()].copy_from_slice(bytes);
@@ -877,20 +949,28 @@ impl Context_<'_> {
             part.contributors.push(label.to_owned());
         }
         if part.have.iter().all(|got| *got) {
-            let part = shared.open.remove(&work.index)?;
-            return Some((
+            let part = shared
+                .open
+                .remove(&work.index)
+                .context("completed ED2K part missing")?;
+            shared.checking.insert(work.index);
+            return Ok(Some((
                 part.data,
                 part.contributors.len(),
                 part.started.elapsed().as_millis() as u64,
-            ));
+            )));
         }
-        None
+        Ok(None)
     }
     /// Whether this peer could still be given work once the blocks being fetched elsewhere land
     /// (they may fail and come back).
     fn waiting_for_others(&self, peer: &Peer) -> bool {
         let shared = self.shared.lock().unwrap();
-        shared.open.keys().any(|i| peer.has_part(*i))
+        shared
+            .open
+            .keys()
+            .chain(&shared.checking)
+            .any(|i| peer.has_part(*i))
     }
     fn event(&self, event: TransferEvent) {
         if let Some(sink) = &self.options.events {
@@ -942,7 +1022,7 @@ impl Context_<'_> {
             )
             .await
         };
-        let peer = match connected {
+        let mut peer = match connected {
             Ok(peer) => peer,
             Err(error) => {
                 self.soft_error(&error);
@@ -978,6 +1058,31 @@ impl Context_<'_> {
                 return Ok((0, retry));
             }
         };
+        if let Some(remote) = peer.remote_ip {
+            let mut confirmed = source.clone();
+            if let Some(info) = &peer.remote_hello {
+                confirmed.user_hash = Some(info.user_hash);
+            }
+            if (0..self.file.part_count()).any(|i| peer.has_part(i)) {
+                self.exchange.confirmed(self.file.hash, confirmed);
+            }
+            if let Err(error) = peer
+                .enable_extensions(
+                    remote,
+                    self.exchange.clone(),
+                    self.discovered.clone(),
+                    self.options.ip_filter.clone(),
+                )
+                .await
+            {
+                if self.cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(error);
+                }
+                self.soft_error(&error);
+                self.note(|o| o.refused += 1);
+                return Ok((0, false));
+            }
+        }
         self.work_peer(peer, &host).await
     }
 
@@ -1019,6 +1124,8 @@ impl Context_<'_> {
             (offers, wanted)
         };
         if wanted == 0 {
+            peer.finish_source_exchange().await;
+            self.note_root(&peer);
             self.event(TransferEvent::PeerHasNothingNew {
                 peer: label.clone(),
             });
@@ -1033,7 +1140,7 @@ impl Context_<'_> {
         self.emit(TransferStage::Queued, host, None);
         let queued_at = std::time::Instant::now();
         let mut last_rank = None;
-        if let Err(error) = peer
+        let admission = peer
             .acquire_slot_for(self.tuning.queue_wait, |rank| {
                 if last_rank != Some(rank) {
                     last_rank = Some(rank);
@@ -1044,8 +1151,9 @@ impl Context_<'_> {
                 }
                 self.emit(TransferStage::Queued, host, Some(rank))
             })
-            .await
-        {
+            .await;
+        self.note_root(&peer);
+        if let Err(error) = admission {
             self.soft_error(&error);
             self.event(TransferEvent::QueueFailed {
                 peer: label.clone(),
@@ -1137,10 +1245,31 @@ impl Context_<'_> {
                     });
                 }
             }
-            let finished = works
-                .iter()
-                .zip(&received)
-                .find_map(|(w, block)| self.put_block(w, block, &label));
+            self.note_root(&peer);
+            let mut finished = None;
+            let mut rejected = None;
+            for (w, block) in works.iter().zip(&received) {
+                match self.put_block(w, block, &label) {
+                    Ok(Some(part)) => finished = Some(part),
+                    Ok(None) => {}
+                    Err(error) => {
+                        rejected = Some(error);
+                        break;
+                    }
+                }
+            }
+            if let Some(error) = rejected {
+                release(self);
+                self.soft_error(&error);
+                self.note(|o| o.part_failures += 1);
+                self.event(TransferEvent::PartFailed {
+                    peer: label.clone(),
+                    index: work.index,
+                    error: error.to_string(),
+                    elapsed_ms: asked.elapsed().as_millis() as u64,
+                });
+                break;
+            }
             self.changed.notify_waiters();
             let Some((part, peers, elapsed_ms)) = finished else {
                 self.emit(TransferStage::Downloading, host, None);
@@ -1160,6 +1289,50 @@ impl Context_<'_> {
                 });
                 self.soft_error(&anyhow!("ED2K part failed MD4 verification"));
                 self.note(|o| o.part_failures += 1);
+                let trusted = self
+                    .file
+                    .aich
+                    .or_else(|| self.shared.lock().unwrap().root_votes.trusted());
+                if let Some(root) = trusted
+                    && self.file.part_len(work.index) as u64 > BLOCK_SIZE
+                    && let Ok(hashes) = peer.recovery(work.index, root).await
+                {
+                    let have: Vec<_> = part
+                        .chunks(BLOCK_SIZE as usize)
+                        .zip(&hashes)
+                        .map(|(block, hash)| super::aich::digest(block) == *hash)
+                        .collect();
+                    let preserved = have.iter().filter(|valid| **valid).count();
+                    if preserved < have.len() {
+                        let blocks = have.len();
+                        let mut shared = self.shared.lock().unwrap();
+                        shared.checking.remove(&work.index);
+                        shared.solo.remove(&work.index);
+                        shared.open.insert(
+                            work.index,
+                            PartBuf {
+                                data: part,
+                                have,
+                                asked_at: vec![None; blocks],
+                                asked_twice: vec![false; blocks],
+                                opener: String::new(),
+                                started: std::time::Instant::now(),
+                                contributors: Vec::new(),
+                                authenticated: Some(hashes),
+                            },
+                        );
+                        drop(shared);
+                        self.event(TransferEvent::AichRecovered {
+                            index: work.index,
+                            preserved_blocks: preserved,
+                            missing_blocks: blocks - preserved,
+                        });
+                        self.changed.notify_waiters();
+                        continue;
+                    }
+                }
+                self.shared.lock().unwrap().checking.remove(&work.index);
+                self.changed.notify_waiters();
                 if peers > 1 {
                     // Not clear who sent the bad block: fetch the part again, one peer at a time.
                     self.shared.lock().unwrap().solo.insert(work.index);
@@ -1187,6 +1360,7 @@ impl Context_<'_> {
                     shared.complete[work.index] = true;
                     shared.verified += part.len() as u64;
                 }
+                shared.checking.remove(&work.index);
                 first
             };
             self.changed.notify_waiters();
@@ -1352,6 +1526,7 @@ pub(crate) mod tests {
         };
         (
             FileLink {
+                aich: None,
                 name: "fixture.bin".into(),
                 size: data.len() as u64,
                 hash,
@@ -2271,6 +2446,8 @@ pub(crate) mod tests {
             obfuscation: super::super::obfuscation::Obfuscation::Disabled,
             events: None,
             late_sources: None,
+            source_exchange: None,
+            ip_filter: None,
         }
     }
     fn two_part_data() -> Vec<u8> {

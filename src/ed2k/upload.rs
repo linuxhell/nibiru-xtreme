@@ -509,6 +509,7 @@ pub(crate) async fn serve(
     hello: HelloInfo,
     shares: ShareRegistry,
     manager: UploadManager,
+    source_exchange: super::source_exchange::Registry,
 ) -> Result<()> {
     let (mut reader, mut writer) = tokio::io::split(stream);
     let (frames, mut incoming) = mpsc::channel(8);
@@ -536,6 +537,9 @@ pub(crate) async fn serve(
     };
     let mut changes = manager.subscribe();
     let mut last_sent: Option<Admission> = None;
+    let mut last_source_answer: Option<std::time::Instant> = None;
+    let mut last_aich_answer: Option<std::time::Instant> = None;
+    let mut last_root_answer: Option<std::time::Instant> = None;
     let mut deadline = tokio::time::Instant::now() + Duration::from_secs(30);
 
     loop {
@@ -544,6 +548,61 @@ pub(crate) async fn serve(
                 let Some((protocol, op, data)) = frame else { return Ok(()) };
                 let config = manager.config();
                 match (protocol, op) {
+                    (0xc5, 0x81 | 0x83) => {
+                        let sx2 = op == 0x83;
+                        anyhow::ensure!(data.len() == if sx2 { 19 } else { 16 }, "invalid source exchange request");
+                        let hash: [u8; 16] = data[..16].try_into()?;
+                        if shares.get(&hash).is_none() { peer::send(&mut writer, 0xe3, 0x48, &hash).await?; continue; }
+                        let version = if sx2 { anyhow::ensure!(data[16] > 0 && data[17..] == [0,0], "unsupported source exchange options"); data[16].min(4) } else { hello.source_exchange.clamp(1,4) };
+                        if last_source_answer.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) { continue; }
+                        last_source_answer = Some(std::time::Instant::now());
+                        let IpAddr::V4(remote) = ip else { continue };
+                        let answer = super::source_exchange::encode(&hash, &source_exchange.sources(&hash), version, sx2, remote)?;
+                        peer::send(&mut writer, 0xc5, if sx2 {0x84} else {0x82}, &answer).await?;
+                    }
+                    (0xc5, 0x9e) => {
+                        anyhow::ensure!(data.len() == 16, "invalid AICH root request");
+                        let hash: [u8; 16] = data[..].try_into()?;
+                        if last_root_answer.is_some_and(|at| at.elapsed() < Duration::from_secs(10)) { continue; }
+                        last_root_answer = Some(std::time::Instant::now());
+                        if let Some(file) = shares.get(&hash) {
+                            let mut answer = hash.to_vec(); answer.extend(file.aich.root()?);
+                            peer::send(&mut writer, 0xc5, 0x9f, &answer).await?;
+                        }
+                    }
+                    (0xc5, 0x9b) => {
+                        anyhow::ensure!(data.len() == 38, "invalid AICH recovery request");
+                        let hash: [u8; 16] = data[..16].try_into()?;
+                        let part = u16::from_le_bytes(data[16..18].try_into()?) as usize;
+                        let root: super::aich::Hash = data[18..].try_into()?;
+                        let mut answer = hash.to_vec();
+                        if let Some(file) = shares.get(&hash).filter(|f| part < f.link.part_count() && f.link.part_len(part) as u64 > super::file::BLOCK_SIZE)
+                            && file.aich.root()? == root
+                            && last_aich_answer.is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
+                        {
+                            last_aich_answer = Some(std::time::Instant::now());
+                            static AICH_WORK: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+                            let Ok(permit) = AICH_WORK.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(2))).clone().try_acquire_owned() else {
+                                peer::send(&mut writer, 0xc5, 0x9c, &answer).await?; continue;
+                            };
+                            let read = file.clone();
+                            let proof = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+                                let _permit = permit;
+                                let start = part as u64 * super::file::PART_SIZE;
+                                let end = start + read.link.part_len(part) as u64;
+                                let mut bytes = Vec::with_capacity(read.link.part_len(part));
+                                let mut at = start;
+                                while at < end {
+                                    let next = (at + 3 * super::file::BLOCK_SIZE).min(end);
+                                    bytes.extend(read.read_range(at, next)?);
+                                    at = next;
+                                }
+                                read.aich.recovery(part, &bytes)
+                            }).await?;
+                            if let Ok(proof) = proof { answer.extend((part as u16).to_le_bytes()); answer.extend(root); answer.extend(proof); }
+                        }
+                        peer::send(&mut writer, 0xc5, 0x9c, &answer).await?;
+                    }
                     (0xc5, 1) => peer::send(&mut writer, 0xc5, 2, &[60, 1, 0, 0, 0, 0]).await?,
                     // The extended payload (part status, complete-source count) is ignored.
                     (0xe3, 0x58) if data.len() >= 16 => {
