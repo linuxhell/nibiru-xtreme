@@ -167,12 +167,12 @@ pub(crate) fn hello_with_port(hash: [u8; 16], client_id: u32, tcp_port: u16) -> 
     data.extend((name.len() as u16).to_le_bytes());
     data.extend(name);
     number(&mut data, 0x11, 60);
-    // AICH v1, SX1 v3, Unicode, compression and no shared-file listing.
+    // AICH v1, SX1 v3, extended requests v1, Unicode and compression.
     // Kad, secure identification and multipackets are not advertised here.
     number(
         &mut data,
         0xfa,
-        (1 << 29) | (1 << 28) | (1 << 20) | (3 << 12) | 4,
+        (1 << 29) | (1 << 28) | (1 << 20) | (3 << 12) | (1 << 8) | 4,
     );
     number(&mut data, 0xfe, (1 << 10) | (1 << 4)); // SX2 and 64-bit offsets.
     data.extend([0; 6]);
@@ -187,6 +187,7 @@ pub(crate) struct HelloInfo {
     pub large: bool,
     pub aich: bool,
     pub source_exchange: u8,
+    pub extended_requests: u8,
     pub sx2: bool,
 }
 
@@ -202,6 +203,7 @@ pub(crate) fn parse_hello(data: &[u8]) -> Result<HelloInfo> {
     }
     let mut large = false;
     let (mut aich, mut source_exchange, mut sx2) = (false, 0, false);
+    let mut extended_requests = 0;
     let mut name = String::new();
     for _ in 0..count {
         match tag(&mut reader)? {
@@ -212,6 +214,7 @@ pub(crate) fn parse_hello(data: &[u8]) -> Result<HelloInfo> {
             (0xfa, Value::Number(bits)) => {
                 aich = (bits >> 29) & 7 != 0;
                 source_exchange = ((bits >> 12) & 15) as u8;
+                extended_requests = ((bits >> 8) & 15) as u8;
             }
             (0x01, Value::Text(text)) => name = text.chars().take(64).collect(),
             _ => {}
@@ -228,6 +231,7 @@ pub(crate) fn parse_hello(data: &[u8]) -> Result<HelloInfo> {
         large,
         aich,
         source_exchange,
+        extended_requests,
         sx2,
     })
 }
@@ -237,8 +241,15 @@ async fn metadata(
     stream: &mut PeerStream,
     file: &FileLink,
     known: &KnownHashes,
+    extended_requests: bool,
 ) -> Result<PartMetadata> {
-    send(stream, 0xe3, 0x58, &file.hash).await?;
+    let mut name_request = file.hash.to_vec();
+    // A zero part count means we do not advertise any completed parts. aMule needs
+    // this extended request status before it will offer sources for shared files.
+    if extended_requests {
+        name_request.extend(0_u16.to_le_bytes());
+    }
+    send(stream, 0xe3, 0x58, &name_request).await?;
     if file.part_count() > 1 {
         send(stream, 0xe3, 0x4f, &file.hash).await?;
     }
@@ -465,31 +476,31 @@ impl Peer {
             _=cancelled(&cancel)=>bail!("ED2K transfer cancelled"),
         };
         let mut peer =
-            Self::from_incoming_tuned(stream, file, info.large, known, tuning, cancel).await?;
-        peer.remote_hello = Some(info);
+            Self::from_incoming_tuned(stream, file, info, known, tuning, cancel).await?;
         peer.remote_ip = Some(host);
         Ok(peer)
     }
     pub(crate) async fn from_incoming_tuned(
         mut stream: PeerStream,
         file: &FileLink,
-        large: bool,
+        info: HelloInfo,
         known: KnownHashes,
         tuning: Tuning,
         cancel: Arc<AtomicBool>,
     ) -> Result<Self> {
+        let extended_requests = info.extended_requests > 0;
         let (parts, hashes) = tokio::select! {
-            result=tokio::time::timeout(tuning.metadata_timeout,metadata(&mut stream,file,&known))=>result.context(MetadataTimedOut)??,
+            result=tokio::time::timeout(tuning.metadata_timeout,metadata(&mut stream,file,&known,extended_requests))=>result.context(MetadataTimedOut)??,
             _=cancelled(&cancel)=>bail!("ED2K transfer cancelled"),
         };
         Ok(Self {
             stream,
             file: file.clone(),
-            large,
+            large: info.large,
             parts,
             hashes,
             cancel,
-            remote_hello: None,
+            remote_hello: Some(info),
             extensions: None,
             root_candidate: None,
             remote_ip: None,

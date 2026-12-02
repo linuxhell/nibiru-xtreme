@@ -22,7 +22,6 @@ const CALLBACK_WAIT: Duration = Duration::from_secs(15);
 
 pub(crate) struct IncomingPeer {
     stream: PeerStream,
-    large: bool,
     hello: peer::HelloInfo,
     ip: Option<std::net::Ipv4Addr>,
 }
@@ -186,13 +185,12 @@ impl CallbackClient {
         let mut peer = peer::Peer::from_incoming_tuned(
             incoming.stream,
             file,
-            incoming.large,
+            incoming.hello,
             known,
             tuning,
             cancel,
         )
         .await?;
-        peer.remote_hello = Some(incoming.hello);
         peer.remote_ip = incoming.ip;
         Ok(peer)
     }
@@ -228,13 +226,12 @@ impl CallbackClient {
         let mut peer = peer::Peer::from_incoming_tuned(
             incoming.stream,
             file,
-            incoming.large,
+            incoming.hello,
             known,
             tuning,
             cancel,
         )
         .await?;
-        peer.remote_hello = Some(incoming.hello);
         peer.remote_ip = incoming.ip;
         Ok(peer)
     }
@@ -453,7 +450,6 @@ async fn session(
     {
         let _ = sender.send(IncomingPeer {
             stream,
-            large: hello.large,
             hello,
             ip: if let std::net::IpAddr::V4(ip) = ip {
                 Some(ip)
