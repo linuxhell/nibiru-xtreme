@@ -517,11 +517,7 @@ impl Peer {
                 // standalone SX2's 19-byte request even when it advertises SX2.
                 // SX2 remains available to peers that advertise it without SX1.
                 let sx2 = info.source_exchange == 0 && info.sx2;
-                let version = if sx2 {
-                    4
-                } else {
-                    info.source_exchange.min(3)
-                };
+                let version = if sx2 { 4 } else { info.source_exchange.min(3) };
                 let mut request = Vec::with_capacity(19);
                 if sx2 {
                     request.extend([version, 0, 0]);
