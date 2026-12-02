@@ -2,29 +2,19 @@
 
 # Nibiru Xtreme
 
-Versão 0.3.0: HTTP/3 automático com fallback para HTTP/2/1.1, aprendizado de conexões por origem, escrita assíncrona IOCP/io_uring quando disponível e retomada de blocos verificada com BLAKE3. Veja [implementação, testes e limites](docs/UPGRADE-2026-11-27.md).
+Motor de downloads em Rust, leve e seguro, num único executável. Baixa por HTTP/HTTPS (HTTP/2 e HTTP/3), FTP/FTPS, SFTP, BitTorrent (v1, v2 e híbrido) e ED2K/Kad, com retomada verificada e TLS validado. Oferece um contrato JSON-RPC nativo e um subconjunto de compatibilidade com o aria2. É o motor do Apocalipse Download Manager (ADM) e também funciona sozinho pela linha de comando.
 
-A versão 0.2.8 aproveita o primeiro GET, respeita Retry-After em 429/503, aprende temporariamente limites por origem e recupera ranges interrompidos mantendo blocos concluídos. Reutiliza buffers e prepara arquivos esparsos no Windows. O slider de threads prevalece sobre o padrão por tamanho. Veja a [implementação, testes e limites](docs/HTTP-0.2.8.md) e a [auditoria do MDM](docs/MDM-AUDIT-2026-11-10.md).
+Projeto em fase alfa: veja em [Protocolos e limites](#protocolos-e-limites) o que está implementado e o que ainda falta. O histórico de versões está em [CHANGELOG.md](CHANGELOG.md).
 
-A versão 0.2.7 elimina o teste descartável de um byte no início dos downloads HTTP segmentados e permite que conexões livres ajudem trechos já atribuídos. Mantém retomada validada e gravação direta no arquivo parcial. A [análise do IDM e comparação local](docs/IDM-ANALYSIS-2026-11-10.md) documenta os ganhos medidos e seus limites; não comprova superioridade geral sobre o IDM ou aceleração de torrent/ed2k.
+## Instalação
 
-A versão 0.2.6 corrige a resposta ao handshake ED2K de entrada: anuncia a porta TCP realmente aberta, inclusive quando foi escolhida uma porta alternativa, em vez de zero. A descoberta UPnP consulta os endereços IPv4 das interfaces locais e repete pacotes SSDP perdidos dentro de um único prazo. O status distingue conexões TCP aceitas de handshakes ED2K concluídos. Essas correções não garantem ID alto em qualquer rede; a confirmação continua sendo o ID retornado pelo servidor.
-
-A versão 0.2.5 corrige a escolha automática da porta de peers: reserva UDP/uTP antes de abrir TCP no mesmo número. Se essa porta não puder ser usada por TCP, tenta outra com limite de tentativas e libera a reserva anterior. Portas explícitas continuam sendo respeitadas; uTP permanece habilitado. Isso corrige a inicialização que falhou com erro 10013 no CI Windows.
-
-A versão 0.2.4 reduz a espera antes de baixar por HTTP/HTTPS: com uma conexão, começa pelo GET; em arquivos pequenos ou abaixo do tamanho mínimo de divisão, dispensa o teste de faixa que não seria usado. Mantém a verificação de retomada e o limite de threads. A melhora medida é de início e tempo total em uma [fixture local](benchmarks/http-startup-2026-11-06.md), sem promessa de maior velocidade contínua da Internet.
-
-A versão 0.2.3 permite informar o nome exato do arquivo ou da pasta de conteúdo de um torrent por RPC (`dir` + `out`). Isso evita uma segunda pasta com o mesmo nome no ADM e mantém nomes reservados para evitar conflitos. O caminho continua limitado a um nome portável; sem `out`, o layout padrão permanece igual.
-
-A versão 0.2.2 corrige nomes de torrents após truncamento, limita nomes Unicode por bytes e unidades UTF-16, distingue arquivos que diferem apenas em maiúsculas/minúsculas e impede colisões entre arquivo e diretório. ED2K e RPC HTTP recusam nomes não portáveis. `$` e apóstrofos legítimos são preservados. Web seeds continuam usando os nomes originais da rede. Veja a [auditoria de 27/10](docs/AUDIT-2026-10-27.md).
-
-Motor de downloads em Rust, com contrato nativo JSON-RPC e um subconjunto de compatibilidade com aria2.
+Baixe o executável para Windows x64, Linux x64 (musl, estático) ou macOS x64 na página de [Releases](https://github.com/linuxhell/nibiru-xtreme/releases) e confira o arquivo SHA-256 que acompanha cada um. Para compilar do código-fonte, use `cargo build --release --locked`; o `rust-toolchain.toml` fixa a versão do Rust.
 
 O HTTPS usa as raízes públicas e os certificados confiáveis do sistema, mantendo a validação TLS. Erros RPC distinguem falhas de confiança no certificado sem expor URLs ou credenciais.
 
 ## Estado
 
-**Versão 0.3.0.** Motor nativo do Apocalipse Download Manager, distribuído para Windows, Linux e macOS com arquivos SHA-256.
+Motor nativo do Apocalipse Download Manager, distribuído para Windows, Linux e macOS com arquivos SHA-256. A versão instalada aparece em `nibiru-xtreme --version`.
 
 A prévia ED2K não depende de chegar a 30 ou 40 MB no total: o ADM libera o botão quando a primeira parte está autenticada por MD4 (até 9.728.000 bytes). Outros peers ajudam a terminar o início e o fim do arquivo antes das partes do meio, evitando que um peer lento retenha a prévia. MP4/AVI podem precisar também do índice no fim; trechos ainda ausentes aguardam dados, sem fornecer buracos do arquivo ao player.
 
@@ -35,7 +25,7 @@ O teste enviado pelo usuário em 22/10/2026 confirma tráfego ED2K público, UPn
 | Área | Implementação e limite |
 | --- | --- |
 | HTTP/1.1, HTTPS, HTTP/2 | Segmentação, identidade de retomada por Range, opções de cabeçalhos/proxy e limites de banda HTTP |
-| HTTP/3 | HTTPS/QUIC explícito com `--http3-only`; sem seleção automática H2/H3 |
+| HTTP/3 | HTTPS/QUIC com seleção automática: o primeiro GET compete entre HTTP/3 e TCP (fallback após 75 ms) e o protocolo vencedor fica em cache por dez minutos. `--http3-only` força QUIC e `--no-http3` desativa |
 | FTP/FTPS | Download e retomada por REST; TLS explícito e implícito; retomada implícita ainda sem teste específico |
 | SFTP | Download e retomada por seek; fingerprint SSH obrigatório; senha ou chave OpenSSH sem frase secreta |
 | WebDAV | GET de arquivo individual por alias; sem coleções, PROPFIND, locks ou escrita |
@@ -55,8 +45,10 @@ Compartilhamento explícito, upload e fila ED2K existem como API de biblioteca; 
 cargo build --release --locked
 nibiru-xtreme capabilities --json
 nibiru-xtreme download https://example.test/file.bin --out file.bin
-nibiru-xtreme serve --port 6800 --secret SEGREDO --dir downloads --session-file session.json
+nibiru-xtreme serve --port 6800 --secret-file segredo.txt --dir downloads --session-file session.json
 ```
+
+O segredo do JSON-RPC deve ficar em um arquivo (`--secret-file`, só a primeira linha vale) ou na variável `NIBIRU_RPC_SECRET`. `--secret VALOR` continua funcionando, mas o valor aparece na lista de processos e no histórico do shell. `--secret` e `--secret-file` juntos são recusados.
 
 `serve` usa loopback IPv4. `nibiru.*` oferece o contrato nativo; `aria2.*` mantém apenas os métodos implementados. `--session-file` restaura tarefas inacabadas pausadas com GIDs estáveis. Tarefas com credenciais reconhecidas não são persistidas; o gerenciador deve recriá-las. As opções legadas `--input-file` e `--save-session` não equivalem à persistência nativa.
 
@@ -74,6 +66,7 @@ Para ED2K, adicione `--ed2k`, servidores por `--ed2k-server host:porta` e, opcio
 | `src/ed2k` | ED2K, Kad, ofuscação e compartilhamento explícito |
 | `src/rpc` e `src/rpc.rs` | Tarefas, persistência e JSON-RPC |
 | `tests`, `benchmarks` | Regressões, interoperabilidade e medições |
+| `fuzz` | Alvos de fuzzing dos parsers que leem dados da rede (veja `fuzz/README.md`) |
 
 ```sh
 cargo fmt --all -- --check
@@ -85,7 +78,9 @@ Os testes independentes usam libtorrent 2.1.1 e aMule como outros clientes; não
 
 ## Segurança, CI e licença
 
-O núcleo Rust proíbe `unsafe`. A pequena dependência local MIT `nibiru-platform` isola as chamadas Win32 de arquivo esparso em uma API segura para arquivos síncronos abertos por ela; veja a [fronteira de plataforma](docs/HTTP-0.2.8.md). TLS valida certificados; SFTP exige chave conhecida. JSON-RPC tem token opcional e limites de conexão, leitura e tamanho. Configure um segredo para o gerenciador. Logs usam JSON Lines; URLs HTTP de diagnóstico removem credenciais, query e fragmento, incluindo erros de requisição.
+O núcleo Rust proíbe `unsafe`. A pequena dependência local MIT `nibiru-platform` isola as chamadas Win32 de arquivo esparso em uma API segura para arquivos síncronos abertos por ela; veja a [fronteira de plataforma](docs/HTTP-0.2.8.md). TLS valida certificados; SFTP exige chave conhecida. JSON-RPC tem token opcional e limites de conexão, leitura e tamanho. Configure um segredo para o gerenciador, de preferência por arquivo; o token é comparado em tempo constante. Logs usam JSON Lines; URLs HTTP de diagnóstico removem credenciais, query e fragmento, incluindo erros de requisição.
+
+`audit.yml` confere o `Cargo.lock` com o banco de avisos do RustSec toda semana, e `fuzz/` traz alvos de fuzzing para os parsers que leem dados da rede. Relate vulnerabilidades como descrito em [SECURITY.md](SECURITY.md); para contribuir, veja [CONTRIBUTING.md](CONTRIBUTING.md).
 
 `ci.yml` testa os três sistemas, verifica interoperabilidade no Linux e gera um artefato contendo somente o executável de cada plataforma. No Windows, o artefato de teste contém apenas o EXE. `release.yml` reutiliza esses binários e publica Windows x64, Linux x64 (musl estático) e macOS x64 com SHA-256 e licenças. Após esta versão, a manutenção acompanha os bugs encontrados no uso diário. Os listeners TCP, uTP, DHT e de prévia são encerrados com seus proprietários.
 

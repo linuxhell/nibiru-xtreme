@@ -2,29 +2,19 @@
 
 # Nibiru Xtreme
 
-Version 0.3.0: automatic HTTP/3 with HTTP/2/1.1 fallback, per-origin concurrency learning, IOCP/io_uring disk writes where available and BLAKE3-verified block resume. See [implementation, validation and limits](docs/UPGRADE-2026-11-27.md).
+A lightweight, secure download engine written in Rust, shipped as a single executable. It downloads over HTTP/HTTPS (HTTP/2 and HTTP/3), FTP/FTPS, SFTP, BitTorrent (v1, v2 and hybrid) and ED2K/Kad, with verified resume and TLS validation. It offers a native JSON-RPC contract and an aria2 compatibility subset. It is the engine of the Apocalipse Download Manager (ADM) and also works on its own from the command line.
 
-Version 0.2.8 reuses the first GET, honors Retry-After on 429/503, temporarily learns origin limits and recovers interrupted ranges while keeping completed blocks. It reuses buffers and prepares sparse files on Windows. The thread slider takes precedence over size defaults. See the [implementation, tests and limits](docs/HTTP-0.2.8.md) and [MDM audit](docs/MDM-AUDIT-2026-11-10.md).
+This is alpha software: see [Protocols and limitations](#protocols-and-limitations) for what is implemented and what is missing. Version history is in [CHANGELOG.en.md](CHANGELOG.en.md).
 
-Version 0.2.7 removes the discarded one-byte probe at segmented HTTP startup and lets idle connections help assigned ranges. Validated resume and direct writes to the partial file are preserved. The [IDM analysis and local comparison](docs/IDM-ANALYSIS-2026-11-10.md) document the measured gains and limits; they do not establish general superiority over IDM or torrent/ed2k acceleration.
+## Installation
 
-Version 0.2.6 fixes incoming ED2K handshake replies: advertise the actual listening TCP port, including fallback ports, instead of zero. UPnP discovery searches local IPv4 interface addresses and retries lost SSDP packets within one shared deadline. Status separates accepted TCP connections from completed ED2K handshakes. These fixes do not guarantee High ID on every network; the server-assigned ID remains authoritative.
-
-Version 0.2.5 fixes automatic peer-port selection: reserve UDP/uTP before binding TCP to the same port. If TCP cannot use that port, retry within a fixed bound and release the abandoned reservation. Explicit ports remain explicit, and uTP stays enabled. This addresses the startup failure reported as error 10013 in Windows CI.
-
-Version 0.2.4 reduces HTTP/HTTPS startup overhead: a single connection starts with GET, and files too small to split skip the unused range test. Resume validation and connection caps are preserved. Measurements show startup and total-time improvements in a [local fixture](benchmarks/http-startup-2026-11-06.md), without claiming higher sustained Internet throughput.
-
-Version 0.2.3 supports an exact torrent payload filename or content-root basename over RPC (`dir` + `out`). This prevents duplicated root folders in ADM and honors reserved names used to avoid destination conflicts. The output is restricted to a portable basename; the default layout without `out` is unchanged.
-
-Version 0.2.2 fixes torrent names after truncation, bounds Unicode names in both bytes and UTF-16 units, separates case-insensitive file aliases and rejects file/directory collisions. ED2K and HTTP RPC reject nonportable names. Legitimate `$` and apostrophes are preserved. Web seeds keep the original on-wire names. See the [October 27 audit](docs/AUDIT-2026-10-27.md).
-
-Rust download engine with a native JSON-RPC contract and an aria2 compatibility subset.
+Download the executable for Windows x64, Linux x64 (static musl) or macOS x64 from the [Releases](https://github.com/linuxhell/nibiru-xtreme/releases) page and check the SHA-256 file shipped with each one. To build from source, run `cargo build --release --locked`; `rust-toolchain.toml` pins the Rust version.
 
 HTTPS uses public roots together with the operating system trust store while keeping TLS validation enabled. RPC diagnostics identify certificate trust failures without exposing URLs or credentials.
 
 ## Status
 
-**Version 0.2.9.** The native engine for Apocalipse Download Manager, packaged for Windows, Linux and macOS with SHA-256 files.
+The native engine for Apocalipse Download Manager, packaged for Windows, Linux and macOS with SHA-256 files. The installed version is shown by `nibiru-xtreme --version`.
 
 ED2K preview does not require a fixed 30–40 MB total: ADM enables it once the first MD4-authenticated part is available (up to 9,728,000 bytes). Other peers help finish the header and tail before middle parts so a slow source cannot monopolize preview data. MP4/AVI may also need their tail index; missing ranges wait for data rather than exposing disk holes.
 
@@ -35,7 +25,7 @@ The user's 2026-10-22 log confirms public ED2K traffic, UPnP with High ID and au
 | Area | Implementation and limitation |
 | --- | --- |
 | HTTP/1.1, HTTPS, HTTP/2 | Segmentation, identity-checked Range resume, headers/proxy options and HTTP bandwidth limits |
-| HTTP/3 | Explicit HTTPS/QUIC through `--http3-only`; no automatic H2/H3 selection |
+| HTTP/3 | HTTPS/QUIC with automatic selection: the first GET races HTTP/3 against TCP (fallback after 75 ms) and the winning protocol is cached for ten minutes. `--http3-only` forces QUIC and `--no-http3` disables it |
 | FTP/FTPS | Downloads and REST resume; explicit/implicit TLS; implicit resume lacks a dedicated test |
 | SFTP | Downloads and seek resume; mandatory SSH fingerprint; password or unencrypted OpenSSH key |
 | WebDAV | Individual-file GET aliases; no collections, PROPFIND, locks or writes |
@@ -55,8 +45,10 @@ Explicit sharing, uploads and an ED2K queue exist as library APIs, not a complet
 cargo build --release --locked
 nibiru-xtreme capabilities --json
 nibiru-xtreme download https://example.test/file.bin --out file.bin
-nibiru-xtreme serve --port 6800 --secret SECRET --dir downloads --session-file session.json
+nibiru-xtreme serve --port 6800 --secret-file secret.txt --dir downloads --session-file session.json
 ```
+
+Keep the JSON-RPC secret in a file (`--secret-file`, only the first line is used) or in the `NIBIRU_RPC_SECRET` environment variable. `--secret VALUE` still works, but the value shows up in the process list and shell history. Passing `--secret` together with `--secret-file` is rejected.
 
 `serve` binds IPv4 loopback. `nibiru.*` is the native contract; `aria2.*` aliases cover only implemented methods. `--session-file` restores unfinished tasks paused with stable GIDs. Tasks carrying recognized credentials are not persisted; the manager must recreate them. Legacy `--input-file` and `--save-session` are not equivalent to native persistence.
 
@@ -74,6 +66,7 @@ For ED2K add `--ed2k`, servers with `--ed2k-server host:port` and optionally `--
 | `src/ed2k` | ED2K, Kad, obfuscation and explicit sharing |
 | `src/rpc` and `src/rpc.rs` | Tasks, persistence and JSON-RPC |
 | `tests`, `benchmarks` | Regressions, interoperability and measurements |
+| `fuzz` | Fuzz targets for the parsers that read network data (see `fuzz/README.md`) |
 
 ```sh
 cargo fmt --all -- --check
@@ -85,7 +78,9 @@ Independent tests use libtorrent 2.1.1 and aMule as other clients, not embedded 
 
 ## Security, CI and license
 
-The Rust engine forbids `unsafe`. The small local MIT dependency `nibiru-platform` confines Win32 sparse-file calls to a safe API for synchronous files it opens; see the [platform boundary](docs/HTTP-0.2.8.md). TLS validates certificates; SFTP requires a known host key. JSON-RPC has an optional token and connection/read/size limits. Configure a manager secret. JSON Lines logs remove credentials, query and fragment from diagnostic HTTP URLs, including request errors.
+The Rust engine forbids `unsafe`. The small local MIT dependency `nibiru-platform` confines Win32 sparse-file calls to a safe API for synchronous files it opens; see the [platform boundary](docs/HTTP-0.2.8.md). TLS validates certificates; SFTP requires a known host key. JSON-RPC has an optional token and connection/read/size limits. Configure a manager secret, preferably from a file; the token is compared in constant time. JSON Lines logs remove credentials, query and fragment from diagnostic HTTP URLs, including request errors.
+
+`audit.yml` checks `Cargo.lock` against the RustSec advisory database every week, and `fuzz/` has fuzz targets for the parsers that read network data. Report vulnerabilities as described in [SECURITY.md](SECURITY.md); to contribute, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 `ci.yml` tests all three systems, verifies interoperability on Linux and uploads only the executable for each platform. The Windows test artifact contains just the EXE. `release.yml` reuses these binaries and publishes Windows x64, Linux x64 (static musl) and macOS x64 with SHA-256 checksums and licenses. After this release, maintenance follows bugs found during everyday use. TCP, uTP, DHT and preview listeners now stop with their owners.
 

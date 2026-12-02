@@ -5,6 +5,9 @@ edition = "2024"
 license = "MIT"
 description = "Lightweight, secure and high-performance download engine"
 repository = "https://github.com/linuxhell/nibiru-xtreme"
+readme = "README.md"
+keywords = ["download-manager", "bittorrent", "http3", "ed2k", "aria2"]
+categories = ["network-programming", "command-line-utilities"]
 
 [profile.release]
 lto = "thin"

@@ -318,7 +318,7 @@ impl RpcServer {
                 .first()
                 .and_then(Value::as_str)
                 .and_then(|v| v.strip_prefix("token:"));
-            if token != Some(self.secret.as_str()) {
+            if !token.is_some_and(|t| constant_time_eq(t.as_bytes(), self.secret.as_bytes())) {
                 return self
                     .write_json(&mut stream, json!({"jsonrpc":"2.0","id":id,"error":{"code":-32001,"message":"unauthorized"}}))
                     .await;
@@ -1104,4 +1104,29 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|window| window == needle)
+}
+
+/// Compares secrets without stopping at the first differing byte, so the response time does
+/// not reveal how much of a guessed token was right. Only the length can leak.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let diff = a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y));
+    std::hint::black_box(diff) == 0
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::constant_time_eq;
+
+    #[test]
+    fn secrets_compare_by_content_and_length() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"s3cret", b"s3cret"));
+        assert!(!constant_time_eq(b"s3cret", b"s3creT"));
+        assert!(!constant_time_eq(b"s3cret", b"s3cre"));
+        assert!(!constant_time_eq(b"s3cret", b"s3crets"));
+        assert!(!constant_time_eq(b"", b"x"));
+    }
 }

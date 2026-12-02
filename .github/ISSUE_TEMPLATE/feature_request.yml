@@ -1,0 +1,22 @@
+name: Sugerir uma funcionalidade / Feature request
+description: Uma ideia ou algo que falta. / An idea or something missing.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Que problema isso resolve? / What problem does it solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Como imaginou a solução? / What would you like to see?
+      description: Veja antes `docs/CAPABILITY-MATRIX.md` e a lista de itens que faltam no README.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternativas ou referências / Alternatives or references
+      description: Outros programas que já fazem isso, especificações, links.
