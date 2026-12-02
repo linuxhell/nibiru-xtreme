@@ -95,6 +95,11 @@ struct SessionFile {
 }
 
 fn has_sensitive_url_state(raw: &str) -> bool {
+    if raw.starts_with("metalink:") {
+        return crate::metalink::File::from_uri(raw).map_or(true, |file| {
+            file.is_none_or(|file| file.contains_private_url_state())
+        });
+    }
     url::Url::parse(raw)
         .map(|url| {
             !url.username().is_empty()

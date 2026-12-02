@@ -6,6 +6,7 @@ pub mod diagnose;
 pub mod ed2k;
 pub mod engine;
 pub mod logging;
+pub mod metalink;
 pub mod protocols;
 pub mod rpc;
 pub mod storage;

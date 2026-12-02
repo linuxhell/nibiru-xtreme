@@ -455,6 +455,57 @@ impl RpcServer {
                 }
                 self.add_uri(params).await
             }
+            "aria2.addMetalink" | "nibiru.addMetalink" => {
+                use base64::Engine as _;
+                let encoded = params
+                    .first()
+                    .and_then(Value::as_str)
+                    .context("missing Metalink document")?;
+                anyhow::ensure!(
+                    encoded.len() <= crate::metalink::MAX_DOCUMENT.div_ceil(3) * 4,
+                    "Metalink document exceeds size limit"
+                );
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .context("invalid Metalink encoding")?;
+                let options = options_at(1).cloned().unwrap_or_default();
+                let base = options
+                    .get("metalink-base-uri")
+                    .and_then(Value::as_str)
+                    .map(url::Url::parse)
+                    .transpose()?;
+                let files = crate::metalink::parse(&bytes, base.as_ref())?;
+                let selected = options
+                    .get("select-file")
+                    .and_then(Value::as_str)
+                    .map(|s| bt::parse_select_file(s, files.len()))
+                    .transpose()?
+                    .unwrap_or_else(|| (0..files.len()).collect());
+                anyhow::ensure!(
+                    selected.len() == 1 || !options.contains_key("out"),
+                    "out requires one selected Metalink file"
+                );
+                let mut plans = Vec::new();
+                for (_, file) in files
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(i, _)| selected.contains(i))
+                {
+                    let uri = file.uri()?;
+                    let mut options = options.clone();
+                    options.entry("out").or_insert(json!(file.name));
+                    direct_spec(&uri, Some(&options), &self.default_dir)?;
+                    plans.push((uri, options));
+                }
+                let mut gids = Vec::new();
+                for (uri, options) in plans {
+                    gids.push(
+                        self.add_uri(vec![json!([uri]), Value::Object(options)])
+                            .await?,
+                    );
+                }
+                Ok(Value::Array(gids))
+            }
             "aria2.addTorrent" | "nibiru.addTorrent" => {
                 let torrent = params
                     .first()
@@ -1006,7 +1057,12 @@ fn direct_spec(
     let dir = value("dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| default_dir.to_owned());
-    let out = value("out").unwrap_or("download");
+    let metalink = crate::metalink::File::from_uri(uri)?;
+    let out = value("out").unwrap_or_else(|| {
+        metalink
+            .as_ref()
+            .map_or("download", |file| file.name.as_str())
+    });
     if !safe_output_name(out) {
         return Err(anyhow!("invalid output filename"));
     }

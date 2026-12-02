@@ -28,6 +28,10 @@ use crate::{bittorrent::limiter::RateLimiter, logging::LogSink, storage};
 
 mod adaptive;
 mod budget;
+mod metalink;
+pub use metalink::{
+    cleanup_staging as cleanup_metalink_staging, staging_directory as metalink_staging_directory,
+};
 mod profiles;
 mod ranges;
 mod retry;
@@ -521,6 +525,7 @@ pub struct Engine {
     transport_options: crate::protocols::TransportOptions,
     read_idle_timeout: Duration,
     origin_limits: Arc<budget::OriginLimits>,
+    expected_size: Option<u64>,
 }
 
 impl Engine {
@@ -568,6 +573,7 @@ impl Engine {
             transport_options: Default::default(),
             read_idle_timeout: Duration::from_secs(30),
             origin_limits: Arc::default(),
+            expected_size: None,
         })
     }
 
@@ -859,6 +865,11 @@ impl Engine {
     where
         F: FnMut(Progress) + Send,
     {
+        if let Some(file) = crate::metalink::File::from_uri(&request.url)? {
+            return self
+                .download_metalink_file(&file, request.destination, cancelled, on_progress)
+                .await;
+        }
         self.clone()
             .download_inner(request, cancelled, on_progress)
             .await
@@ -1180,6 +1191,11 @@ impl Engine {
             response.content_length()
         };
         let total = response_len.map(|len| if resumed { existing + len } else { len });
+        anyhow::ensure!(
+            self.expected_size
+                .is_none_or(|n| total.is_none_or(|total| total == n)),
+            "HTTP length differs from Metalink size"
+        );
 
         let mut file = if resumed {
             OpenOptions::new().append(true).open(&destination).await?
@@ -1225,6 +1241,11 @@ impl Engine {
             let chunk = chunk
                 .map_err(reqwest::Error::without_url)
                 .context("HTTP body read failed")?;
+            anyhow::ensure!(
+                self.expected_size
+                    .is_none_or(|n| downloaded.saturating_add(chunk.len() as u64) <= n),
+                "HTTP body exceeds Metalink size"
+            );
             Self::throttle(&self.limiters, chunk.len()).await;
             file.write_all(&chunk).await?;
             downloaded = downloaded.saturating_add(chunk.len() as u64);
@@ -1247,6 +1268,10 @@ impl Engine {
         anyhow::ensure!(
             total.is_none_or(|n| downloaded == n),
             "HTTP body length mismatch"
+        );
+        anyhow::ensure!(
+            self.expected_size.is_none_or(|n| downloaded == n),
+            "HTTP body differs from Metalink size"
         );
         let transfer_ms = started.elapsed().as_millis();
         self.log.info(
@@ -1419,6 +1444,10 @@ impl Engine {
     where
         F: FnMut(Progress) + Send,
     {
+        anyhow::ensure!(
+            self.expected_size.is_none_or(|n| total == n),
+            "HTTP range length differs from Metalink size"
+        );
         let mut rate_limited = self.bandwidth_limited();
         let started = first.as_ref().map(|f| f.1).unwrap_or_else(Instant::now);
         let workers = self.connection_count(total);

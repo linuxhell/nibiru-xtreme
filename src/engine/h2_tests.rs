@@ -168,6 +168,7 @@ async fn run_fixture(flow: Flow, size: usize, rtt: Duration) -> f64 {
     fs::create_dir_all(&root).await.unwrap();
     let destination = root.join("payload.bin");
     let engine = Engine {
+        expected_size: None,
         sync_interval_bytes: 0,
         adaptive: false,
         http3_only: false,

@@ -32,6 +32,18 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Import a Metalink v4/v3 document and verify HTTP mirrors before publishing files.
+    Metalink {
+        /// Local .meta4/.metalink path, or an HTTP(S) metadata URL.
+        input: String,
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Download only the named entry of a multi-file document.
+        #[arg(long)]
+        file: Option<String>,
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=16))]
+        connections: Option<u16>,
+    },
     Download {
         url: String,
         #[arg(short, long)]
@@ -253,6 +265,7 @@ async fn main() -> Result<()> {
                 serde_json::json!({
                     "schema_version": 1, "engine": "nibiru-xtreme", "version": VERSION,
                     "features": {"native_rpc": true, "rpc_namespace": "nibiru",
+                        "metalink": true, "metalink_http_mirrors": true,
                         "parent_lifetime": true, "http_resume_identity": true,
                         "session_persistence": true, "partial_integrity_blake3": true,
                         "origin_capacity_profiles": true,
@@ -267,6 +280,62 @@ async fn main() -> Result<()> {
                         "http3": cfg!(feature = "http3")}
                 })
             );
+        }
+        Some(Command::Metalink {
+            input,
+            dir,
+            file,
+            connections,
+        }) => {
+            let engine = Engine::new(Arc::new(LogSink::new(None)?))?
+                .with_profile_store(dir.join(".nibiru-profiles.json"));
+            let engine = if let Some(n) = connections {
+                engine.with_request_options(nibiru_xtreme::engine::RequestOptions {
+                    max_connections: Some(usize::from(n)),
+                    ..Default::default()
+                })?
+            } else {
+                engine
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            let interrupt = cancel.clone();
+            tokio::spawn(async move {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    interrupt.store(true, std::sync::atomic::Ordering::Release);
+                }
+            });
+            let files = if input.starts_with("https://") || input.starts_with("http://") {
+                engine.metalink_from_url(&input, cancel.clone()).await?
+            } else {
+                anyhow::ensure!(
+                    std::fs::metadata(&input)?.len()
+                        <= nibiru_xtreme::metalink::MAX_DOCUMENT as u64,
+                    "Metalink document exceeds size limit"
+                );
+                nibiru_xtreme::metalink::parse(&std::fs::read(input)?, None)?
+            };
+            anyhow::ensure!(
+                file.as_ref()
+                    .is_none_or(|name| files.iter().any(|f| &f.name == name)),
+                "requested Metalink filename not found"
+            );
+            for entry in files
+                .into_iter()
+                .filter(|entry| file.as_ref().is_none_or(|name| name == &entry.name))
+            {
+                let destination = dir.join(&entry.name);
+                engine
+                    .download_metalink_file(&entry, destination, cancel.clone(), |p| {
+                        eprintln!(
+                            "file={} downloaded={} total={} speed={}",
+                            entry.name,
+                            p.downloaded,
+                            p.total.unwrap_or_default(),
+                            p.speed_bytes_per_second
+                        )
+                    })
+                    .await?;
+            }
         }
         Some(Command::Download {
             url,

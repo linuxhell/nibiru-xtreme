@@ -51,12 +51,17 @@ uuid = { version = "1", features = ["v4"] }
 getrandom = "0.4"
 socket2 = { version = "0.6", features = ["all"] }
 num-bigint = "0.5"
-librqbit-utp = "0.7"
+librqbit-utp = { git = "https://github.com/ikatson/librqbit-utp", rev = "06e1c53c8df6edb2830d6aab64a6d4bed8479908" }
 librqbit-dualstack-sockets = "0.7"
 igd-next = { version = "0.18", optional = true, default-features = false, features = ["aio_tokio"] }
 network-interface = { version = "2.0.5", optional = true }
 blake3 = "1"
 same-file = "1"
+roxmltree = "0.21"
+
+[patch.crates-io]
+# Upstream replaces the unmaintained wasm32 clock dependency with monotonic web-time.
+russh-util = { git = "https://github.com/warp-tech/russh", rev = "ba6e2c165ccc71761004560cbd590d64db09b25d" }
 
 [target.'cfg(windows)'.dependencies]
 nibiru-platform = { version = "0.1.0", path = "crates/nibiru-platform" }
