@@ -58,7 +58,7 @@ def root_from_amule(port, file_hash):
             protocol, opcode, data = frame(sock)
             if (protocol, opcode) == (0xC5, 1):
                 send(sock, 0xC5, 2, bytes([60, 1, 0, 0, 0, 0]))
-            if (protocol, opcode) == (0xC5, 0x9F):
+            if (protocol, opcode) == (0xC5, 0x9D):
                 assert len(data) == 36 and data[:16] == file_hash
                 return data[16:]
 

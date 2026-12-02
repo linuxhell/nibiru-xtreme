@@ -179,7 +179,8 @@ async fn sx2_discovers_a_working_source_while_the_original_peer_is_queued() {
                     send(&mut stream, 0xe3, 0x59, &name).await.unwrap();
                 }
                 (0xc5, 0x83) => {
-                    assert_eq!(&data[..16], &offered.hash);
+                    assert_eq!(&data[..3], &[4, 0, 0]);
+                    assert_eq!(&data[3..], &offered.hash);
                     let source = FileSource::direct(Ipv4Addr::LOCALHOST, good_port);
                     let answer = source_exchange::encode(
                         &offered.hash,

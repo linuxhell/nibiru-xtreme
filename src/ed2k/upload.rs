@@ -551,9 +551,10 @@ pub(crate) async fn serve(
                     (0xc5, 0x81 | 0x83) => {
                         let sx2 = op == 0x83;
                         anyhow::ensure!(data.len() == if sx2 { 19 } else { 16 }, "invalid source exchange request");
-                        let hash: [u8; 16] = data[..16].try_into()?;
+                        let hash_at = if sx2 { 3 } else { 0 };
+                        let hash: [u8; 16] = data[hash_at..].try_into()?;
                         if shares.get(&hash).is_none() { peer::send(&mut writer, 0xe3, 0x48, &hash).await?; continue; }
-                        let version = if sx2 { anyhow::ensure!(data[16] > 0 && data[17..] == [0,0], "unsupported source exchange options"); data[16].min(4) } else { hello.source_exchange.clamp(1,4) };
+                        let version = if sx2 { anyhow::ensure!(data[0] > 0 && data[1..3] == [0,0], "unsupported source exchange options"); data[0].min(4) } else { hello.source_exchange.clamp(1,4) };
                         if last_source_answer.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) { continue; }
                         last_source_answer = Some(std::time::Instant::now());
                         let IpAddr::V4(remote) = ip else { continue };
@@ -567,7 +568,7 @@ pub(crate) async fn serve(
                         last_root_answer = Some(std::time::Instant::now());
                         if let Some(file) = shares.get(&hash) {
                             let mut answer = hash.to_vec(); answer.extend(file.aich.root()?);
-                            peer::send(&mut writer, 0xc5, 0x9f, &answer).await?;
+                            peer::send(&mut writer, 0xc5, 0x9d, &answer).await?;
                         }
                     }
                     (0xc5, 0x9b) => {

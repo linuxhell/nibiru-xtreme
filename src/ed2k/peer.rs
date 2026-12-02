@@ -513,23 +513,28 @@ impl Peer {
         };
         if let Some(info) = &self.remote_hello {
             if info.sx2 || info.source_exchange > 0 {
-                let version = if info.sx2 {
+                // Prefer standalone SX1 when available: aMule 2.3.x rejects
+                // standalone SX2's 19-byte request even when it advertises SX2.
+                // SX2 remains available to peers that advertise it without SX1.
+                let sx2 = info.source_exchange == 0 && info.sx2;
+                let version = if sx2 {
                     4
                 } else {
-                    info.source_exchange.min(4)
+                    info.source_exchange.min(3)
                 };
-                let mut request = self.file.hash.to_vec();
-                if info.sx2 {
+                let mut request = Vec::with_capacity(19);
+                if sx2 {
                     request.extend([version, 0, 0]);
                 }
+                request.extend(self.file.hash);
                 send(
                     &mut self.stream,
                     0xc5,
-                    if info.sx2 { 0x83 } else { 0x81 },
+                    if sx2 { 0x83 } else { 0x81 },
                     &request,
                 )
                 .await?;
-                extensions.requested = Some((version, info.sx2, std::time::Instant::now()));
+                extensions.requested = Some((version, sx2, std::time::Instant::now()));
             }
             if info.aich && self.file.aich.is_none() {
                 send(&mut self.stream, 0xc5, 0x9e, &self.file.hash).await?;
@@ -577,15 +582,20 @@ impl Peer {
             0x81 | 0x83 => {
                 let sx2 = op == 0x83;
                 anyhow::ensure!(
-                    data.len() == if sx2 { 19 } else { 16 } && data[..16] == self.file.hash,
+                    data.len() == if sx2 { 19 } else { 16 },
                     "invalid source exchange request"
+                );
+                let hash_at = if sx2 { 3 } else { 0 };
+                anyhow::ensure!(
+                    data[hash_at..] == self.file.hash,
+                    "source exchange file hash mismatch"
                 );
                 let version = if sx2 {
                     anyhow::ensure!(
-                        data[16] > 0 && data[17..] == [0, 0],
+                        data[0] > 0 && data[1..3] == [0, 0],
                         "unsupported source exchange options"
                     );
-                    data[16].min(4)
+                    data[0].min(4)
                 } else {
                     self.remote_hello
                         .as_ref()
@@ -624,7 +634,7 @@ impl Peer {
                 .await?;
                 Ok(true)
             }
-            0x9f => {
+            0x9d => {
                 anyhow::ensure!(
                     ext.root_requested && data.len() == 36 && data[..16] == self.file.hash,
                     "unsolicited or invalid AICH root answer"
