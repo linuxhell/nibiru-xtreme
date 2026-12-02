@@ -10,12 +10,13 @@ on:
       - crates/**/Cargo.toml
       - .github/workflows/audit.yml
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: audit-${{ github.ref }}
+  group: audit-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

@@ -1,6 +1,8 @@
 name: CI
 
 on:
+  push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -13,6 +15,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  audit:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/audit.yml
   test:
     strategy:
       fail-fast: false
@@ -56,6 +61,9 @@ jobs:
           python -m pip install libtorrent==2.1.1
           cargo build --locked --bin nibiru-xtreme
           python tests/interop_libtorrent.py --binary target/debug/nibiru-xtreme
+      - name: Validate release reuse guards
+        if: runner.os == 'Linux'
+        run: python -m unittest discover -s tools -p 'test_prepare_release.py'
       - name: Validate full-file comparison harness
         if: runner.os == 'Linux'
         run: python -m unittest discover -s benchmarks -p 'test_compare_idm.py'
