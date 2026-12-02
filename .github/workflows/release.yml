@@ -27,7 +27,8 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   publish:
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+    # Publication held until the owner-requested Metalink/AICH/source-exchange work is validated.
+    if: ${{ false }}
     needs: validate
     runs-on: ubuntu-latest
     permissions:
