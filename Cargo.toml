@@ -1,10 +1,13 @@
 [package]
 name = "nibiru-xtreme"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 license = "MIT"
 description = "Lightweight, secure and high-performance download engine"
 repository = "https://github.com/linuxhell/nibiru-xtreme"
+readme = "README.md"
+keywords = ["download-manager", "bittorrent", "http3", "ed2k", "aria2"]
+categories = ["network-programming", "command-line-utilities"]
 
 [profile.release]
 lto = "thin"
@@ -33,7 +36,7 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process"
 url = "2"
 percent-encoding = "2"
 tokio-util = { version = "0.7", optional = true, features = ["io"] }
-suppaftp = { version = "12.1", optional = true, default-features = false, features = ["tokio-rustls-ring", "deprecated"] }
+suppaftp = { version = "13.1", optional = true, default-features = false, features = ["tokio-rustls-ring", "deprecated"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = { version = "1", optional = true }
 tempfile = "3"
@@ -42,8 +45,8 @@ md4 = "0.10"
 md5 = "0.8"
 sha1 = "0.10"
 sha2 = "0.10"
-russh = { version = "0.64", optional = true, default-features = false, features = ["ring"] }
-russh-sftp = { version = "3", optional = true }
+russh = { version = "0.65.4", optional = true, default-features = false, features = ["ring"] }
+russh-sftp = { version = "4", optional = true }
 uuid = { version = "1", features = ["v4"] }
 getrandom = "0.4"
 socket2 = { version = "0.6", features = ["all"] }

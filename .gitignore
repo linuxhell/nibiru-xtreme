@@ -12,3 +12,8 @@ __pycache__/
 *.nibiru-http.part.json
 *.nibiru-part.json
 *.nibiru-part.json.new
+
+# cargo-fuzz
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts

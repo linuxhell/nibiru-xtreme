@@ -46,19 +46,19 @@ Optional transports retain their feature gates. Transitive dependencies retain t
 | `num-bigint` | 0.5.1 | MIT OR Apache-2.0 |
 | `percent-encoding` | 2.3.2 | MIT OR Apache-2.0 |
 | `reqwest` | 0.12.28 | MIT OR Apache-2.0 |
-| `russh` | 0.64.1 | Apache-2.0 |
-| `russh-sftp` | 3.0.1 | Apache-2.0 |
+| `russh` | 0.65.4 | Apache-2.0 |
+| `russh-sftp` | 4.0.0 | Apache-2.0 |
 | `rustls` | 0.23.46 | Apache-2.0 OR ISC OR MIT |
 | `serde` | 1.0.229 | MIT OR Apache-2.0 |
 | `serde_json` | 1.0.154 | MIT OR Apache-2.0 |
 | `sha1` | 0.10.7 | MIT OR Apache-2.0 |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 |
 | `socket2` | 0.6.5 | MIT OR Apache-2.0 |
-| `suppaftp` | 12.2.1 | MIT OR Apache-2.0 |
+| `suppaftp` | 13.1.0 | MIT OR Apache-2.0 |
 | `tempfile` | 3.27.0 | MIT OR Apache-2.0 |
-| `tokio` | 1.54.0 | MIT |
+| `tokio` | 1.54.1 | MIT |
 | `tokio-util` | 0.7.20 | MIT |
-| `url` | 2.5.8 | MIT OR Apache-2.0 |
+| `url` | 2.5.9 | MIT OR Apache-2.0 |
 | `uuid` | 1.28.0 | Apache-2.0 OR MIT |
 | `webpki-roots` | 1.0.10 | CDLA-Permissive-2.0 |
 

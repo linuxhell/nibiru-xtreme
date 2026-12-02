@@ -13,7 +13,7 @@ use nibiru_xtreme::{
     },
 };
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
@@ -102,15 +102,20 @@ enum Command {
         #[arg(long, default_value = "nibiru-diagnose-report.txt")]
         report: PathBuf,
     },
-    Serve(ServeArgs),
+    Serve(Box<ServeArgs>),
 }
 
 #[derive(Args)]
 struct ServeArgs {
     #[arg(long, default_value_t = 6800)]
     port: u16,
+    /// RPC secret. Visible in the process list and shell history; prefer --secret-file.
     #[arg(long, default_value = "")]
     secret: String,
+    /// Read the RPC secret from this file (first line, trailing newline ignored).
+    /// `NIBIRU_RPC_SECRET` is used when neither option is given.
+    #[arg(long)]
+    secret_file: Option<PathBuf>,
     #[arg(long)]
     log: Option<PathBuf>,
     #[arg(long, default_value = ".")]
@@ -406,10 +411,18 @@ async fn main() -> Result<()> {
                     });
                 }
             }
-            let mut server = RpcServer::new(engine, log.clone(), args.secret.clone())
-                .with_default_dir(args.dir.clone())
-                .with_global_download_limit(global_download_limit)
-                .with_bittorrent(service);
+            let mut server = RpcServer::new(
+                engine,
+                log.clone(),
+                resolve_rpc_secret(
+                    &args.secret,
+                    args.secret_file.as_deref(),
+                    std::env::var("NIBIRU_RPC_SECRET").ok(),
+                )?,
+            )
+            .with_default_dir(args.dir.clone())
+            .with_global_download_limit(global_download_limit)
+            .with_bittorrent(service);
             if args.ed2k {
                 let ed2k = start_ed2k(&args, &log).await?;
                 #[cfg(feature = "upnp")]
@@ -491,6 +504,32 @@ async fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Chooses the JSON-RPC secret. A file or the environment keeps it out of the process list
+/// and the shell history. Precedence: `--secret-file`, then `--secret`, then
+/// `NIBIRU_RPC_SECRET`. Giving a file and `--secret` together is an error so the secret in
+/// effect is never ambiguous. The secret itself is never written to an error message.
+fn resolve_rpc_secret(inline: &str, file: Option<&Path>, env: Option<String>) -> Result<String> {
+    if let Some(path) = file {
+        anyhow::ensure!(
+            inline.is_empty(),
+            "use either --secret or --secret-file, not both"
+        );
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| anyhow!("cannot read the RPC secret file {}: {e}", path.display()))?;
+        let secret = text.lines().next().unwrap_or("").trim_end_matches('\r');
+        anyhow::ensure!(
+            !secret.is_empty(),
+            "the RPC secret file {} is empty",
+            path.display()
+        );
+        return Ok(secret.to_owned());
+    }
+    if !inline.is_empty() {
+        return Ok(inline.to_owned());
+    }
+    Ok(env.unwrap_or_default())
 }
 
 /// Legacy third-party launcher compatibility; ADM uses the typed native `serve` command.
@@ -738,5 +777,60 @@ mod tests {
             parse_seed_time("525600").unwrap(),
             Duration::from_secs(31536000)
         );
+    }
+
+    #[test]
+    fn rpc_secret_comes_from_file_flag_or_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("secret");
+        std::fs::write(&file, "from-file\r\n").unwrap();
+        // The file wins and its line ending is not part of the secret.
+        assert_eq!(
+            resolve_rpc_secret("", Some(file.as_path()), Some("from-env".into())).unwrap(),
+            "from-file"
+        );
+        // An explicit flag beats the environment; the environment is the fallback.
+        assert_eq!(
+            resolve_rpc_secret("flag", None, Some("from-env".into())).unwrap(),
+            "flag"
+        );
+        assert_eq!(
+            resolve_rpc_secret("", None, Some("from-env".into())).unwrap(),
+            "from-env"
+        );
+        // No secret configured keeps the previous behavior (authentication disabled).
+        assert_eq!(resolve_rpc_secret("", None, None).unwrap(), "");
+    }
+
+    #[test]
+    fn serve_cli_preserves_secret_file_and_port_options() {
+        let cli = Cli::try_parse_from([
+            "nibiru-xtreme",
+            "serve",
+            "--port",
+            "16801",
+            "--secret-file",
+            "secret.txt",
+        ])
+        .unwrap();
+        let Some(Command::Serve(args)) = cli.command else {
+            panic!("serve subcommand was not parsed");
+        };
+        assert_eq!(args.port, 16801);
+        assert_eq!(args.secret_file, Some(PathBuf::from("secret.txt")));
+        assert!(args.secret.is_empty());
+    }
+
+    #[test]
+    fn rpc_secret_rejects_ambiguous_or_empty_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("secret");
+        std::fs::write(&file, "from-file\n").unwrap();
+        assert!(resolve_rpc_secret("flag", Some(file.as_path()), None).is_err());
+        let empty = dir.path().join("empty");
+        std::fs::write(&empty, "\n").unwrap();
+        assert!(resolve_rpc_secret("", Some(empty.as_path()), None).is_err());
+        let missing = dir.path().join("missing");
+        assert!(resolve_rpc_secret("", Some(missing.as_path()), None).is_err());
     }
 }

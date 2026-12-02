@@ -1,0 +1,41 @@
+[package]
+name = "nibiru-xtreme-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.nibiru-xtreme]
+path = ".."
+
+# Keep this crate out of the main build; it is only used by `cargo fuzz`.
+[workspace]
+
+[[bin]]
+name = "bencode_decode"
+path = "fuzz_targets/bencode_decode.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "ed2k_metadata"
+path = "fuzz_targets/ed2k_metadata.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "lsd_parse"
+path = "fuzz_targets/lsd_parse.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "magnet_parse"
+path = "fuzz_targets/magnet_parse.rs"
+test = false
+doc = false

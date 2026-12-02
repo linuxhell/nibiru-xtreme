@@ -1,0 +1,49 @@
+name: Relatar um bug / Bug report
+description: Algo não funciona como esperado. / Something does not work as expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remova credenciais, segredos de RPC, cookies e partes privadas das URLs antes de colar logs.
+        Falhas de segurança vão em **Security → Report a vulnerability**, não aqui.
+  - type: input
+    id: version
+    attributes:
+      label: Versão / Version
+      description: Saída de `nibiru-xtreme --version`.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Sistema operacional / Operating system
+      options: [Windows, Linux, macOS, Outro / Other]
+    validations:
+      required: true
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: Protocolo / Protocol
+      options: [HTTP/HTTPS, HTTP/3, FTP/FTPS, SFTP, BitTorrent, ED2K/Kad, JSON-RPC, Outro / Other]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: O que aconteceu e o que você esperava / What happened and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Como reproduzir / Steps to reproduce
+      description: Comando ou chamada RPC (sem credenciais) e, se possível, uma URL pública de teste.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs ou relatório / Logs or report
+      description: Para desempenho, anexe o `nibiru-diagnose-report.txt`.
+      render: text

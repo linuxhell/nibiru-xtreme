@@ -2,29 +2,19 @@
 
 # Nibiru Xtreme
 
-0.3.0：自动选择 HTTP/3 并回退至 HTTP/2/1.1，按来源学习并发连接数，在支持时使用 IOCP/io_uring 磁盘写入，并通过 BLAKE3 校验续传块。参见[实现、验证及限制](docs/UPGRADE-2026-11-27.md)。
+用 Rust 编写的轻量、安全的下载引擎，以单个可执行文件发布。支持 HTTP/HTTPS（含 HTTP/2、HTTP/3）、FTP/FTPS、SFTP、BitTorrent（v1、v2 及混合）和 ED2K/Kad，提供可校验的续传并验证 TLS。提供原生 JSON-RPC 契约及部分 aria2 兼容接口。它是 Apocalipse Download Manager（ADM）的下载引擎，也可单独通过命令行使用。
 
-0.2.8 版复用首次 GET，遵守 429/503 的 Retry-After，临时学习各来源的连接上限，并在恢复中断范围时保留已完成的数据块。复用缓冲区，并在 Windows 上准备稀疏文件。线程滑块优先于按文件大小计算的默认值。详见[实现、测试与限制](docs/HTTP-0.2.8.md)和 [MDM 审计](docs/MDM-AUDIT-2026-11-10.md)。
+项目处于 alpha 阶段：已实现和尚缺的功能见[协议与限制](#协议与限制)。版本历史见 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)。
 
-0.2.7 版移除分段 HTTP 下载开始时被丢弃的单字节探测，并允许空闲连接协助已分配的范围。保留经过验证的断点续传和直接写入临时文件。[IDM 分析与本地比较](docs/IDM-ANALYSIS-2026-11-10.md)记录了实测改进及其限制，不能证明全面优于 IDM 或提高 torrent/ed2k 速度。
+## 安装
 
-0.2.6 修复入站 ED2K 握手应答：公布实际监听的 TCP 端口，包括回退端口，而不是零。UPnP 发现使用本机接口的 IPv4 地址，在统一截止时间内重试丢失的 SSDP 请求。状态区分已接受的 TCP 连接与已完成的 ED2K 握手。这些修复不保证所有网络都能获得高 ID；仍以服务器返回的 ID 为准。
-
-0.2.5 修复自动选择对等端口：先保留 UDP/uTP 套接字，再在同一端口绑定 TCP。如果 TCP 无法使用该端口，会在限定次数内重试并释放之前的 UDP 预留。保持用户指定的端口和 uTP 功能，修复 Windows CI 中出现的 10013 启动错误。
-
-0.2.4 减少 HTTP/HTTPS 下载前的等待：单连接直接发送 GET；文件过小或不满足最小分段大小时，跳过不会使用的 Range 测试。保留续传校验和连接数上限。[本地测试](benchmarks/http-startup-2026-11-06.md)测得启动和总耗时改善，不代表互联网持续传输速度提高。
-
-0.2.3 版本支持通过 RPC（`dir` + `out`）指定种子文件或内容根目录的准确名称，避免 ADM 创建重复根目录，并保留为避免目标冲突而分配的名称。输出只允许安全的单个名称；未指定 `out` 时保持原有布局。
-
-0.2.2 修复截断后以空格或句点结尾的种子名称，同时限制 Unicode 名称的字节数和 UTF-16 长度，区分大小写不敏感的文件别名，并拒绝文件与目录冲突。ED2K 和 HTTP RPC 拒绝非便携名称，保留合法的 `$` 和单引号。Web 种子仍使用网络中的原始名称。参见[10 月 27 日审计](docs/AUDIT-2026-10-27.md)。
-
-Rust 下载引擎，提供原生 JSON-RPC 契约及部分 aria2 兼容接口。
+在 [Releases](https://github.com/linuxhell/nibiru-xtreme/releases) 页面下载 Windows x64、Linux x64（静态 musl）或 macOS x64 可执行文件，并核对随附的 SHA-256 文件。从源码构建请运行 `cargo build --release --locked`；`rust-toolchain.toml` 固定了 Rust 版本。
 
 HTTPS 同时使用公共根证书和系统信任库，继续验证 TLS 证书。RPC 诊断会标识证书信任错误，不暴露 URL 或凭据。
 
 ## 状态
 
-**0.2.9 版本。** Apocalipse Download Manager 的原生下载引擎，提供 Windows、Linux 和 macOS 程序及 SHA-256 校验文件。
+Apocalipse Download Manager 的原生下载引擎，提供 Windows、Linux 和 macOS 程序及 SHA-256 校验文件。已安装版本可通过 `nibiru-xtreme --version` 查看。
 
 ED2K 预览不依赖固定的 30–40 MB 总下载量：首个分块通过 MD4 验证后即可启用（最多 9,728,000 字节）。其他来源会优先协助完成文件开头和末尾，避免慢速来源拖延预览。MP4/AVI 可能还需要末尾索引；尚未下载的范围会等待数据，不会向播放器发送文件空洞。
 
@@ -35,7 +25,7 @@ ED2K 预览不依赖固定的 30–40 MB 总下载量：首个分块通过 MD4 �
 | 领域 | 实现与限制 |
 | --- | --- |
 | HTTP/1.1、HTTPS、HTTP/2 | 分段下载、资源身份校验的 Range 续传、请求头/代理及 HTTP 带宽限制 |
-| HTTP/3 | 使用 `--http3-only` 显式选择 HTTPS/QUIC；无自动 H2/H3 选择 |
+| HTTP/3 | HTTPS/QUIC 自动选择：首个 GET 让 HTTP/3 与 TCP 竞速（75 毫秒后回退），获胜协议缓存十分钟。`--http3-only` 强制 QUIC，`--no-http3` 将其禁用 |
 | FTP/FTPS | 下载和 REST 续传；显式/隐式 TLS；隐式续传缺少独立测试 |
 | SFTP | 下载和 seek 续传；必须提供 SSH 指纹；密码或未加密 OpenSSH 私钥 |
 | WebDAV | 单文件 GET 别名；无集合、PROPFIND、锁或写入 |
@@ -49,14 +39,24 @@ ED2K 预览不依赖固定的 30–40 MB 总下载量：首个分块通过 MD4 �
 
 显式共享、上传及 ED2K 队列仅提供库 API，尚不是完整的 RPC/CLI 共享服务。待完成项目包括 Metalink、完整 WebDAV、积分、安全身份认证、AICH、来源交换、ED2K 客户端与服务器混淆、Kad 关键词搜索/发布、防火墙检测及作为 buddy 服务。
 
+### 后续优先事项
+
+1. **原生 Metalink：**为常规 HTTP 下载提供镜像和校验和。
+2. **ED2K：**实现 AICH 和 source exchange，校验接收的数据，并进行互操作测试。
+3. **后续阶段：**完整 WebDAV 及 Kad 搜索和发布。
+
+这些是实现计划；上述功能尚未在引擎中提供。
+
 ## 使用
 
 ```sh
 cargo build --release --locked
 nibiru-xtreme capabilities --json
 nibiru-xtreme download https://example.test/file.bin --out file.bin
-nibiru-xtreme serve --port 6800 --secret SECRET --dir downloads --session-file session.json
+nibiru-xtreme serve --port 6800 --secret-file secret.txt --dir downloads --session-file session.json
 ```
+
+请将 JSON-RPC 密钥放在文件中（`--secret-file`，只使用第一行）或环境变量 `NIBIRU_RPC_SECRET` 中。`--secret VALUE` 仍可使用，但该值会出现在进程列表和 shell 历史中。同时使用 `--secret` 和 `--secret-file` 会被拒绝。
 
 `serve` 绑定 IPv4 回环地址。`nibiru.*` 是原生契约；`aria2.*` 别名只覆盖已实现方法。`--session-file` 以稳定 GID 恢复未完成任务，恢复后处于暂停状态。带有可识别凭据的任务不会保存，需要管理器重建。旧版 `--input-file`、`--save-session` 不等同于原生持久化。
 
@@ -74,6 +74,7 @@ ED2K 使用 `--ed2k`、`--ed2k-server host:port`，可选 `--ed2k-nodes-file nod
 | `src/ed2k` | ED2K、Kad、混淆及显式共享 |
 | `src/rpc` 和 `src/rpc.rs` | 任务、持久化和 JSON-RPC |
 | `tests`、`benchmarks` | 回归、互操作及测量 |
+| `fuzz` | 读取网络数据的解析器的模糊测试目标（见 `fuzz/README.md`） |
 
 ```sh
 cargo fmt --all -- --check
@@ -81,11 +82,13 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-targets --all-features
 ```
 
-独立测试将 libtorrent 2.1.1 和 aMule 作为其他客户端，而非内置引擎，需要单独安装。缺少外部程序或 IPv6 时，部分测试可能跳过，请检查输出。用户的 Windows 日志显示了公网 ED2K 流量和真实 UPnP 映射；协议自动测试仍采用回环环境，尚未验证所有 NAT 配置或该不完整文件的完成。HTTP 默认采用固定调度，自适应和后台检查点需要主动开启；基准测试不代表所有环境都更快。
+独立测试将 libtorrent 2.1.1 和 aMule 作为其他客户端，而非内置引擎，需要单独安装。缺少外部程序或 IPv6 时，部分测试可能跳过，请检查输出。用户的 Windows 日志显示了公网 ED2K 流量和真实 UPnP 映射；协议自动测试仍采用回环环境，尚未验证所有 NAT 配置或该不完整文件的完成。HTTP 默认启用自适应；`--fixed-connections` 保持配置的连接数。后台检查点仍需主动开启；基准测试不代表所有环境都更快。
 
 ## 安全、CI 与许可
 
-Rust 引擎禁止 `unsafe`。小型本地 MIT 依赖 `nibiru-platform` 将 Win32 稀疏文件调用封装为安全 API，只操作由其打开的同步文件；详见[平台边界](docs/HTTP-0.2.8.md)。TLS 校验证书，SFTP 要求已知主机密钥。JSON-RPC 提供可选令牌及连接、读取和大小限制；应为管理器设置密钥。JSON Lines 日志中的 HTTP 诊断 URL 移除凭据、查询及片段，包括请求错误。
+Rust 引擎禁止 `unsafe`。小型本地 MIT 依赖 `nibiru-platform` 将 Win32 稀疏文件调用封装为安全 API，只操作由其打开的同步文件；详见[平台边界](docs/HTTP-0.2.8.md)。TLS 校验证书，SFTP 要求已知主机密钥。JSON-RPC 提供可选令牌及连接、读取和大小限制；应为管理器设置密钥（建议通过文件提供）；令牌采用恒定时间比较。JSON Lines 日志中的 HTTP 诊断 URL 移除凭据、查询及片段，包括请求错误。
+
+`audit.yml` 每周对照 RustSec 公告数据库检查 `Cargo.lock`，`fuzz/` 提供针对网络数据解析器的模糊测试目标。请按 [SECURITY.md](SECURITY.md) 报告漏洞；参与贡献见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 `ci.yml` 测试三个系统，在 Linux 上验证互操作性，每个平台的测试产物仅包含可执行文件；Windows 测试产物只有 EXE。`release.yml` 复用这些二进制文件，发布 Windows x64、Linux x64（静态 musl）和 macOS x64 版本，并提供 SHA-256 校验文件与许可证。此版本后将根据日常使用中发现的问题进行维护。TCP、uTP、DHT 和预览监听器现在会随其所有者关闭。
 
