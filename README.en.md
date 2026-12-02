@@ -39,6 +39,14 @@ The user's 2026-10-22 log confirms public ED2K traffic, UPnP with High ID and au
 
 Explicit sharing, uploads and an ED2K queue exist as library APIs, not a complete RPC/CLI sharing service. Remaining gaps include Metalink, full WebDAV, credits, secure identification, AICH, source exchange, ED2K client-server obfuscation, Kad keyword search/publication, firewall testing and acting as a buddy.
 
+### Next priorities
+
+1. **Native Metalink:** mirrors and checksums for everyday HTTP downloads.
+2. **ED2K:** AICH and source exchange, with validation of received data and interoperability tests.
+3. **Later:** full WebDAV and Kad search/publishing.
+
+These are implementation priorities; these features are not yet available in the engine.
+
 ## Usage
 
 ```sh
@@ -74,7 +82,7 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-targets --all-features
 ```
 
-Independent tests use libtorrent 2.1.1 and aMule as other clients, not embedded engines; they require separate installation. Tests may skip when external programs or IPv6 are unavailable: inspect the output. A Windows user log shows public ED2K traffic and real UPnP mapping; automated protocol tests use loopback. Completion of that incomplete file and all NAT configurations remain unverified. Fixed HTTP scheduling remains the default; adaptivity and background checkpoints are opt-in. Benchmarks do not establish universal superiority.
+Independent tests use libtorrent 2.1.1 and aMule as other clients, not embedded engines; they require separate installation. Tests may skip when external programs or IPv6 are unavailable: inspect the output. A Windows user log shows public ED2K traffic and real UPnP mapping; automated protocol tests use loopback. Completion of that incomplete file and all NAT configurations remain unverified. HTTP adaptivity is enabled by default; `--fixed-connections` keeps the configured connection count. Background checkpoints remain opt-in. Benchmarks do not establish universal superiority.
 
 ## Security, CI and license
 

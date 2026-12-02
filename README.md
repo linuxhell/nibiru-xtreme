@@ -39,6 +39,14 @@ O teste enviado pelo usuário em 22/10/2026 confirma tráfego ED2K público, UPn
 
 Compartilhamento explícito, upload e fila ED2K existem como API de biblioteca; não estão expostos como serviço de compartilhamento completo pelo RPC/CLI. Faltam, entre outros: Metalink, WebDAV completo, créditos, identificação segura, AICH, source exchange, ofuscação ED2K cliente-servidor, busca/publicação Kad, teste de firewall e papel de buddy.
 
+### Próximas prioridades
+
+1. **Metalink nativo:** espelhos e checksums para downloads HTTP comuns.
+2. **ED2K:** AICH e source exchange, com validação dos dados recebidos e testes de interoperabilidade.
+3. **Depois:** WebDAV completo e busca/publicação Kad.
+
+São prioridades de implementação; essas funcionalidades ainda não estão disponíveis no motor.
+
 ## Uso
 
 ```sh
@@ -74,7 +82,7 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-targets --all-features
 ```
 
-Os testes independentes usam libtorrent 2.1.1 e aMule como outros clientes; não são motores embutidos. Exigem instalação separada. Testes que dependem de software ausente ou IPv6 indisponível podem ser pulados: confirme a saída. Há log de uso real de ED2K/UPnP no Windows; os testes automatizados de protocolo continuam usando loopback. Não há comprovação de todos os tipos de NAT ou conclusão do arquivo incompleto desse log. O agendador HTTP fixo permanece padrão; adaptatividade e checkpoints em segundo plano são opt-in. Benchmarks não provam superioridade universal.
+Os testes independentes usam libtorrent 2.1.1 e aMule como outros clientes; não são motores embutidos. Exigem instalação separada. Testes que dependem de software ausente ou IPv6 indisponível podem ser pulados: confirme a saída. Há log de uso real de ED2K/UPnP no Windows; os testes automatizados de protocolo continuam usando loopback. Não há comprovação de todos os tipos de NAT ou conclusão do arquivo incompleto desse log. A adaptatividade HTTP é ativada por padrão; `--fixed-connections` mantém a quantidade de conexões configurada. Checkpoints em segundo plano continuam opt-in. Benchmarks não provam superioridade universal.
 
 ## Segurança, CI e licença
 

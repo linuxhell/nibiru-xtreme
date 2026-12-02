@@ -39,6 +39,14 @@ ED2K 预览不依赖固定的 30–40 MB 总下载量：首个分块通过 MD4 �
 
 显式共享、上传及 ED2K 队列仅提供库 API，尚不是完整的 RPC/CLI 共享服务。待完成项目包括 Metalink、完整 WebDAV、积分、安全身份认证、AICH、来源交换、ED2K 客户端与服务器混淆、Kad 关键词搜索/发布、防火墙检测及作为 buddy 服务。
 
+### 后续优先事项
+
+1. **原生 Metalink：**为常规 HTTP 下载提供镜像和校验和。
+2. **ED2K：**实现 AICH 和 source exchange，校验接收的数据，并进行互操作测试。
+3. **后续阶段：**完整 WebDAV 及 Kad 搜索和发布。
+
+这些是实现计划；上述功能尚未在引擎中提供。
+
 ## 使用
 
 ```sh
@@ -74,7 +82,7 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-targets --all-features
 ```
 
-独立测试将 libtorrent 2.1.1 和 aMule 作为其他客户端，而非内置引擎，需要单独安装。缺少外部程序或 IPv6 时，部分测试可能跳过，请检查输出。用户的 Windows 日志显示了公网 ED2K 流量和真实 UPnP 映射；协议自动测试仍采用回环环境，尚未验证所有 NAT 配置或该不完整文件的完成。HTTP 默认采用固定调度，自适应和后台检查点需要主动开启；基准测试不代表所有环境都更快。
+独立测试将 libtorrent 2.1.1 和 aMule 作为其他客户端，而非内置引擎，需要单独安装。缺少外部程序或 IPv6 时，部分测试可能跳过，请检查输出。用户的 Windows 日志显示了公网 ED2K 流量和真实 UPnP 映射；协议自动测试仍采用回环环境，尚未验证所有 NAT 配置或该不完整文件的完成。HTTP 默认启用自适应；`--fixed-connections` 保持配置的连接数。后台检查点仍需主动开启；基准测试不代表所有环境都更快。
 
 ## 安全、CI 与许可
 
