@@ -12,6 +12,11 @@ on:
         description: "Release tag matching Cargo.toml"
         required: false
         default: ""
+      publish:
+        description: "Publish after Nibiru and ADM validation is complete"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -71,8 +76,8 @@ jobs:
           if-no-files-found: error
 
   publish:
-    # Owner-requested hold until all requested features and ADM integration are validated.
-    if: ${{ false }}
+    # Publication requires an explicit dispatch after both projects are validated.
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
     needs: prepare
     runs-on: ubuntu-latest
     permissions:
