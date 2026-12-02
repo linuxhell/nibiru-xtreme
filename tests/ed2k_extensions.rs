@@ -95,7 +95,12 @@ async fn aich_recovery_retransmits_only_the_damaged_block() {
                         let end =
                             u32::from_le_bytes(data[28 + 4 * i..32 + 4 * i].try_into().unwrap());
                         if end > start {
-                            seen.lock().unwrap().push((start, end));
+                            let mut seen = seen.lock().unwrap();
+                            assert!(
+                                !seen.contains(&(start, end)),
+                                "aMule suppresses repeated upload ranges"
+                            );
+                            seen.push((start, end));
                         }
                     }
                 }
@@ -136,12 +141,11 @@ async fn aich_recovery_retransmits_only_the_damaged_block() {
     .unwrap();
     proxy_task.abort();
     assert_eq!(std::fs::read(path).unwrap(), bytes);
-    let total: u64 = requests
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(a, b)| u64::from(b - a))
-        .sum();
+    let requested = requests.lock().unwrap();
+    let total: u64 = requested.iter().map(|(a, b)| u64::from(b - a)).sum();
+    assert!(requested.contains(&(0, 184_320)));
+    assert!(requested.contains(&(0, 92_160)));
+    assert!(requested.contains(&(92_160, 184_320)));
     assert_eq!(
         total,
         bytes.len() as u64 + 184_320,

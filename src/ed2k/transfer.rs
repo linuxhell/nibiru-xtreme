@@ -1214,7 +1214,19 @@ impl Context_<'_> {
             }
             let asked = std::time::Instant::now();
             let ranges: Vec<(u64, u64)> = works.iter().map(|w| (w.from, w.end)).collect();
-            let received = match peer.blocks(&ranges).await {
+            let repairing = self
+                .shared
+                .lock()
+                .unwrap()
+                .open
+                .get(&work.index)
+                .is_some_and(|part| part.authenticated.is_some());
+            let received = if repairing {
+                peer.repair_blocks(&ranges).await
+            } else {
+                peer.blocks(&ranges).await
+            };
+            let received = match received {
                 Ok(received) => received,
                 Err(error) => {
                     release(self);

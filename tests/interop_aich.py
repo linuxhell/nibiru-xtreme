@@ -72,6 +72,7 @@ class CorruptProxy:
         self.port = self.listener.getsockname()[1]
         self.ranges = collections.Counter()
         self.recoveries = 0
+        self.recovery_answers = []
         self.corrupted = False
         self.errors = []
         self.sockets = []
@@ -102,6 +103,8 @@ class CorruptProxy:
                             self.ranges.update((a, b) for a, b in zip(starts, ends) if b > a)
                         if requests and (protocol, opcode) == (0xC5, 0x9B):
                             self.recoveries += 1
+                        if not requests and opcode == 0x9C and protocol in (0xC5, 0xD4):
+                            self.recovery_answers.append((protocol, len(data)))
                         if not requests and not self.corrupted and (protocol, opcode) == (0xE3, 0x46):
                             start = struct.unpack_from("<I", data, 16)[0]
                             if start == 0 and len(data) > 24:
@@ -109,6 +112,8 @@ class CorruptProxy:
                                 data[24] ^= 1
                                 self.corrupted = True
                         send(outgoing, protocol, opcode, data)
+                except socket.timeout as error:
+                    self.errors.append(repr(error))
                 except (EOFError, OSError):
                     pass
                 except Exception as error:
@@ -149,12 +154,30 @@ def run(binary):
             nr.mkdir()
             nibiru = Nibiru(binary, nr)
             status = nibiru.download(link, {"x-nibiru-ed2k-source": f"127.0.0.1:{proxy.port}", "x-nibiru-ed2k-obfuscation": "off"}, 240)
+            print(json.dumps({
+                "aich_diagnostics": {
+                    "corrupted": proxy.corrupted,
+                    "recovery_requests": proxy.recoveries,
+                    "recovery_answers": proxy.recovery_answers,
+                    "requested_bytes": sum((end - start) * count for (start, end), count in proxy.ranges.items()),
+                    "ranges": sorted((start, end, count) for (start, end), count in proxy.ranges.items()),
+                    "proxy_errors": proxy.errors,
+                }
+            }), flush=True)
             assert status["status"] == "complete", status
             assert (nibiru.dir / "aich.bin").read_bytes() == content
             assert proxy.corrupted and proxy.recoveries >= 1, "AICH recovery was not exercised"
+            assert proxy.recovery_answers, "aMule did not supply an AICH proof"
             assert not proxy.errors, proxy.errors
-            assert proxy.ranges[(0, 184_320)] == 2, proxy.ranges
-            assert all(count == 1 for (start, _), count in proxy.ranges.items() if 0 < start < 9_728_000), proxy.ranges
+            # Every original block is fetched exactly once. The damaged block alone is
+            # re-requested as two subranges because aMule ignores identical upload requests.
+            expected = collections.Counter()
+            for part in range(0, len(content), 9_728_000):
+                part_end = min(part + 9_728_000, len(content))
+                for start in range(part, part_end, 184_320):
+                    expected[(start, min(start + 184_320, part_end))] += 1
+            expected.update([(0, 92_160), (92_160, 184_320)])
+            assert proxy.ranges == expected, (proxy.ranges, expected)
             print(json.dumps({"independent_client": "aMule", "feature": "AICH", "bytes_verified": len(content), "damaged_block_bytes": 184_320, "other_first_part_blocks_requested_once": True, "result": "passed"}), flush=True)
         finally:
             if nibiru:

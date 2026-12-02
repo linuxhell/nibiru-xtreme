@@ -890,6 +890,26 @@ impl Peer {
         Ok(slots.into_iter().map(|slot| slot.data).collect())
     }
 
+    /// Fetch authenticated replacement blocks using different wire ranges. aMule and eMule
+    /// suppress exact repeats of ranges already sent within the current upload session.
+    /// Reassemble each requested block before the caller verifies its AICH leaf hash.
+    pub async fn repair_blocks(&mut self, ranges: &[(u64, u64)]) -> Result<Vec<Vec<u8>>> {
+        let mut received = Vec::with_capacity(ranges.len());
+        for &(from, end) in ranges {
+            if end - from == 1 {
+                // A one-byte final leaf cannot be split; fetch one adjacent byte and discard it.
+                let start = from.checked_sub(1).context("invalid AICH repair range")?;
+                let mut chunks = self.blocks(&[(start, end)]).await?;
+                received.push(chunks[0].split_off(1));
+            } else {
+                let mid = from + (end - from) / 2;
+                let chunks = self.blocks(&[(from, mid), (mid, end)]).await?;
+                received.push(chunks.concat());
+            }
+        }
+        Ok(received)
+    }
+
     /// The whole part, verified (the transfer itself assembles parts from blocks of several peers).
     #[cfg(test)]
     pub async fn part(&mut self, index: usize) -> Result<Vec<u8>> {
