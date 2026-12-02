@@ -9,7 +9,9 @@ use russh::{
     Channel, ChannelId,
     server::{Auth, Msg, Session},
 };
-use russh_sftp::protocol::{Attrs, Data, FileAttributes, Handle, OpenFlags, Status, StatusCode};
+use russh_sftp::protocol::{
+    Attrs, Data, FileAttributes, Handle, OpenFlags, SftpHandle, Status, StatusCode,
+};
 use std::{
     collections::HashMap,
     sync::{Arc, atomic::AtomicBool},
@@ -88,7 +90,7 @@ impl russh_sftp::server::Handler for Files {
             handle: "file".into(),
         })
     }
-    async fn fstat(&mut self, id: u32, _: String) -> std::result::Result<Attrs, StatusCode> {
+    async fn fstat(&mut self, id: u32, _: SftpHandle) -> std::result::Result<Attrs, StatusCode> {
         Ok(Attrs {
             id,
             attrs: FileAttributes {
@@ -100,7 +102,7 @@ impl russh_sftp::server::Handler for Files {
     async fn read(
         &mut self,
         id: u32,
-        _: String,
+        _: SftpHandle,
         offset: u64,
         len: u32,
     ) -> std::result::Result<Data, StatusCode> {
@@ -118,7 +120,7 @@ impl russh_sftp::server::Handler for Files {
             data: self.payload[start..(start + len as usize).min(max)].to_vec(),
         })
     }
-    async fn close(&mut self, id: u32, _: String) -> std::result::Result<Status, StatusCode> {
+    async fn close(&mut self, id: u32, _: SftpHandle) -> std::result::Result<Status, StatusCode> {
         Ok(Status {
             id,
             status_code: StatusCode::Ok,
@@ -289,7 +291,7 @@ impl russh_sftp::server::Handler for ResumeFiles {
             handle: "file".into(),
         })
     }
-    async fn fstat(&mut self, id: u32, _: String) -> std::result::Result<Attrs, StatusCode> {
+    async fn fstat(&mut self, id: u32, _: SftpHandle) -> std::result::Result<Attrs, StatusCode> {
         Ok(Attrs {
             id,
             attrs: FileAttributes {
@@ -302,7 +304,7 @@ impl russh_sftp::server::Handler for ResumeFiles {
     async fn read(
         &mut self,
         id: u32,
-        _: String,
+        _: SftpHandle,
         offset: u64,
         len: u32,
     ) -> std::result::Result<Data, StatusCode> {
@@ -320,7 +322,7 @@ impl russh_sftp::server::Handler for ResumeFiles {
             data: payload[start..(start + len as usize).min(max)].to_vec(),
         })
     }
-    async fn close(&mut self, id: u32, _: String) -> std::result::Result<Status, StatusCode> {
+    async fn close(&mut self, id: u32, _: SftpHandle) -> std::result::Result<Status, StatusCode> {
         Ok(Status {
             id,
             status_code: StatusCode::Ok,

@@ -102,7 +102,7 @@ enum Command {
         #[arg(long, default_value = "nibiru-diagnose-report.txt")]
         report: PathBuf,
     },
-    Serve(ServeArgs),
+    Serve(Box<ServeArgs>),
 }
 
 #[derive(Args)]
@@ -800,6 +800,25 @@ mod tests {
         );
         // No secret configured keeps the previous behavior (authentication disabled).
         assert_eq!(resolve_rpc_secret("", None, None).unwrap(), "");
+    }
+
+    #[test]
+    fn serve_cli_preserves_secret_file_and_port_options() {
+        let cli = Cli::try_parse_from([
+            "nibiru-xtreme",
+            "serve",
+            "--port",
+            "16801",
+            "--secret-file",
+            "secret.txt",
+        ])
+        .unwrap();
+        let Some(Command::Serve(args)) = cli.command else {
+            panic!("serve subcommand was not parsed");
+        };
+        assert_eq!(args.port, 16801);
+        assert_eq!(args.secret_file, Some(PathBuf::from("secret.txt")));
+        assert!(args.secret.is_empty());
     }
 
     #[test]

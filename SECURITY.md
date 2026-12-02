@@ -60,3 +60,30 @@ Only the latest published release gets fixes. The project is alpha software.
 
 One person maintains this project in their spare time. We aim to acknowledge reports within
 7 days and to say when a fix is released; there is no guaranteed deadline.
+
+## Dependency review — 2026-12-02 / Revisão de dependências
+
+Esta branch atualiza as dependências com correções disponíveis, incluindo TLS,
+SSH/SFTP, Tokio, URL e primitivas criptográficas. FTP e SFTP agora usam versões
+que não dependem de `chrono`, sinalizado como sem manutenção.
+
+**Pendência conhecida:** `librqbit-utp` 0.7.0 depende de `ringbuf` 0.4.8,
+sinalizado por [RUSTSEC-2026-0293](https://rustsec.org/advisories/RUSTSEC-2026-0293).
+O problema exige um elemento cujo destrutor (`Drop`) entre em pânico; o transporte
+uTP inspecionado usa somente `SharedRb<Heap<u8>>`, sem destrutores de elementos.
+Essa análise limita a aplicabilidade neste uso, mas não corrige a biblioteca.
+A atualização do transporte para uma versão de `ringbuf` corrigida continua
+pendente. O alerta permanece visível: não adicionamos uma exceção nem reduzimos
+`cargo audit --deny warnings`.
+
+This branch updates dependencies with available fixes, including TLS, SSH/SFTP,
+Tokio, URL and cryptographic primitives. FTP and SFTP now use versions that no
+longer depend on the unmaintained `chrono` crate.
+
+**Known outstanding advisory:** `librqbit-utp` 0.7.0 depends on `ringbuf` 0.4.8,
+flagged by [RUSTSEC-2026-0293](https://rustsec.org/advisories/RUSTSEC-2026-0293).
+The issue requires an element whose `Drop` implementation panics; the inspected
+uTP transport uses only `SharedRb<Heap<u8>>`, without element destructors. This
+limits applicability in this use, but does not fix the library. Updating the
+transport to a patched `ringbuf` remains pending. The advisory stays visible:
+we do not add an exception or relax `cargo audit --deny warnings`.
