@@ -63,31 +63,14 @@ One person maintains this project in their spare time. We aim to acknowledge rep
 
 ## Dependency review — 2026-12-02 / Revisão de dependências
 
-Esta branch atualiza as dependências com correções disponíveis, incluindo TLS,
-SSH/SFTP, Tokio, URL e primitivas criptográficas. Os builds nativos de FTP e SFTP não dependem mais de `chrono`, sinalizado
-como sem manutenção. O lockfile ainda contém `chrono` 0.4.45 via `russh-util`
-0.52.0 exclusivamente para wasm32 (RUSTSEC-2026-0543), fora dos executáveis
-Windows, Linux e macOS. Esse aviso também continua visível na auditoria.
+As revisões upstream fixadas em `Cargo.toml` resolvem as duas pendências anteriores:
+- RUSTSEC-2026-0293: o transporte `librqbit-utp` usa `ringbuf` 0.5.3.
+- RUSTSEC-2026-0543: a revisão corrigida de `russh-util` remove `chrono` do lockfile do motor.
 
-**Pendência conhecida:** `librqbit-utp` 0.7.0 depende de `ringbuf` 0.4.8,
-sinalizado por [RUSTSEC-2026-0293](https://rustsec.org/advisories/RUSTSEC-2026-0293).
-O problema exige um elemento cujo destrutor (`Drop`) entre em pânico; o transporte
-uTP inspecionado usa somente `SharedRb<Heap<u8>>`, sem destrutores de elementos.
-Essa análise limita a aplicabilidade neste uso, mas não corrige a biblioteca.
-A atualização do transporte para uma versão de `ringbuf` corrigida continua
-pendente. O alerta permanece visível: não adicionamos uma exceção nem reduzimos
-`cargo audit --deny warnings`.
+A auditoria estrita de dependências passou na revisão candidata anterior, sem exceções. A publicação exige `cargo audit --deny warnings` aprovado para o commit exato de main. Isso não é garantia de ausência de vulnerabilidades, inclusive em código novo ou dependências futuras.
 
-This branch updates dependencies with available fixes, including TLS, SSH/SFTP,
-Tokio, URL and cryptographic primitives. Native FTP and SFTP builds no longer depend on the unmaintained `chrono`
-crate. The lockfile still contains `chrono` 0.4.45 through the wasm32-only
-dependency of `russh-util` 0.52.0 (RUSTSEC-2026-0543), outside the Windows,
-Linux and macOS executables. This warning also remains visible in the audit.
+The upstream revisions pinned in `Cargo.toml` resolve the previous two findings:
+- RUSTSEC-2026-0293: the `librqbit-utp` transport uses `ringbuf` 0.5.3.
+- RUSTSEC-2026-0543: the updated `russh-util` revision removes `chrono` from the engine lockfile.
 
-**Known outstanding advisory:** `librqbit-utp` 0.7.0 depends on `ringbuf` 0.4.8,
-flagged by [RUSTSEC-2026-0293](https://rustsec.org/advisories/RUSTSEC-2026-0293).
-The issue requires an element whose `Drop` implementation panics; the inspected
-uTP transport uses only `SharedRb<Heap<u8>>`, without element destructors. This
-limits applicability in this use, but does not fix the library. Updating the
-transport to a patched `ringbuf` remains pending. The advisory stays visible:
-we do not add an exception or relax `cargo audit --deny warnings`.
+Strict dependency auditing passed on the previous candidate revision without advisory exceptions. Publication requires a passing `cargo audit --deny warnings` on the exact main commit. This is not a guarantee that the code or future dependencies are free of vulnerabilities.

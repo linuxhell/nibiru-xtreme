@@ -2,31 +2,30 @@
 
 ## Português brasileiro
 
-- Permite fornecer o segredo do JSON-RPC por `--secret-file` ou `NIBIRU_RPC_SECRET`, evitando passá-lo como argumento visível na lista de processos. O arquivo usa a primeira linha; fontes ambíguas ou arquivos vazios são recusados.
-- Corrige a organização dos argumentos do subcomando `serve` para compilar com Clippy estrito no Windows, preservando a interface de linha de comando.
-- Atualiza dependências de TLS, SSH/SFTP, FTP, Tokio, URL e criptografia. As atualizações corrigem sete das oito vulnerabilidades inicialmente apontadas pelo RustSec, além do aviso de rustix e versões removidas do índice.
-- Inclui documentação em português brasileiro, inglês e chinês simplificado, política de segurança, auditoria automatizada e alvos de fuzzing. Os alvos de fuzzing não representam uma campanha de fuzzing concluída.
+- Metalink v4/v3 nativo: seleção de arquivos, espelhos HTTP/HTTPS ordenados, failover, checksums do arquivo e por bloco, staging privado e conclusão sem sobrescrita.
+- ED2K AICH: recupera blocos danificados com provas verificadas e preserva blocos válidos. Source Exchange SX1/SX2: descoberta de fontes com validação de endereços, versões e hash do arquivo.
+- Interoperabilidade independente com aMule: transferências normais e com ofuscação obrigatória, AICH, SX1 v3 com download exclusivamente pela fonte descoberta, e Kad ofuscado. SX2 validado por testes internos.
+- Segredo RPC por arquivo ou variável de ambiente; correções de dependências TLS, SSH/SFTP, FTP e criptografia. Revisões upstream corrigem as pendências anteriores de ringbuf e chrono; a publicação exige auditoria estrita do commit de main, sem exceções.
+- Builds Windows, Linux e macOS com Rustfmt, Clippy, testes, smoke tests e reutilização de artefatos verificados de main. A integração com o ADM deve passar pela validação própria antes da publicação.
 
-**Auditoria ainda com pendências:** `ringbuf` 0.4.8, via `librqbit-utp`, permanece apontado por RUSTSEC-2026-0293. O uso inspecionado armazena apenas `u8`, sem destrutores que possam entrar em pânico; isso limita a aplicabilidade, mas não corrige a biblioteca. `chrono` 0.4.45 permanece sem manutenção (RUSTSEC-2026-0543) no lockfile por uma dependência exclusiva de WebAssembly, ausente dos executáveis nativos. Nenhum alerta foi suprimido; a auditoria estrita continua reprovada. Veja SECURITY.md.
-
-Metalink (espelhos/checksums) é a próxima prioridade; depois vêm AICH e source exchange ED2K. Esses recursos ainda não estão implementados. WebDAV completo e busca/publicação Kad ficam para uma etapa posterior. Este release não estabelece garantia de velocidade ou ausência de bugs.
+WebDAV completo e busca/publicação Kad continuam em desenvolvimento. Software alfa; não há garantia universal de desempenho, segurança ou ausência de bugs.
 
 ## English
 
-- Adds RPC secret loading through `--secret-file` or `NIBIRU_RPC_SECRET`, and preserves the CLI while fixing the Windows strict-Clippy build.
-- Updates TLS, SSH/SFTP, FTP, Tokio, URL and cryptographic dependencies, fixing seven of the eight initially reported vulnerabilities.
-- Adds multilingual documentation, security reporting guidance, dependency auditing and fuzzing targets. Fuzzing targets do not imply a completed fuzzing campaign.
+- Native Metalink v4/v3, including file selection, ordered HTTP/HTTPS mirrors, failover, full-file and piece checksums, private staging, and non-overwriting completion.
+- ED2K AICH verifies recovery proofs and preserves valid blocks; SX1/SX2 source exchange validates peer addresses, protocol versions and file hashes.
+- Independent aMule tests cover plain and mandatory obfuscated transfers, AICH, SX1 v3 downloads using only discovered sources, and obfuscated Kad. SX2 has internal protocol and integration tests.
+- RPC secret file/environment loading and dependency fixes. Pinned upstream changes resolve the previous ringbuf and chrono findings; release requires strict auditing of the exact main commit without advisory exceptions.
+- Windows, Linux and macOS builds, formatting, Clippy, tests, smoke tests and verified main artifact reuse. ADM integration requires its own validation before publication.
 
-**Outstanding audit findings:** RUSTSEC-2026-0293 (`ringbuf` via uTP; the inspected transport stores only `u8`) and RUSTSEC-2026-0543 (`chrono`, from a wasm32-only dependency, outside the native executables). Applicability analysis does not patch the library. No advisory exceptions were added; strict auditing still fails. See SECURITY.md.
-
-Metalink, then ED2K AICH/source exchange, are priorities and are not implemented in this release. No universal performance or bug-free guarantee is made.
+Full WebDAV and Kad keyword search/publication remain future work. Alpha software; no universal speed, security or bug-free guarantee.
 
 ## 简体中文
 
-- 新增通过 `--secret-file` 或 `NIBIRU_RPC_SECRET` 读取 RPC 密钥，修复 Windows 严格 Clippy 构建，同时保留命令行接口。
-- 更新 TLS、SSH/SFTP、FTP、Tokio、URL 和加密依赖，修复最初报告的八项漏洞中的七项。
-- 新增三种语言的文档、安全报告指南、依赖审计与模糊测试目标；测试目标不代表已完成模糊测试活动。
+- 原生 Metalink v4/v3：文件选择、HTTP/HTTPS 镜像优先级与故障切换、完整文件及分块校验和、私有暂存、不覆盖已有文件。
+- ED2K AICH 验证恢复证明并保留正确分块；SX1/SX2 来源交换验证地址、协议版本与文件哈希。
+- 真实 aMule 测试涵盖普通及强制混淆传输、AICH、仅使用发现来源的 SX1 v3 下载与混淆 Kad。SX2 通过内部测试。
+- RPC 密钥可通过文件或环境变量提供。固定上游修订解决此前 ringbuf 和 chrono 公告；发布前须通过 main 精确提交的严格依赖审计，不忽略公告。
+- Windows、Linux、macOS 构建及格式、Clippy、测试、冒烟测试，并复用已验证的 main 构建产物。ADM 集成须单独验证后才能发布。
 
-**审计仍有待处理项：** uTP 依赖的 `ringbuf`（RUSTSEC-2026-0293，检查到的缓冲区仅存储 `u8`），以及仅用于 wasm32、不包含在原生可执行文件中的 `chrono`（RUSTSEC-2026-0543）。适用性分析不能替代修复。未忽略任何公告，严格审计仍未通过。详见 SECURITY.md。
-
-后续优先实现 Metalink，再实现 ED2K AICH 和源交换；本版本尚未提供这些功能。不保证普遍提速或完全没有缺陷。
+完整 WebDAV 与 Kad 关键词搜索/发布仍是后续工作。软件处于 alpha 阶段，不保证普遍提速、安全或无缺陷。

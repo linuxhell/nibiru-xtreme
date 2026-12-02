@@ -37,15 +37,11 @@ The user's 2026-10-22 log confirms public ED2K traffic, UPnP with High ID and au
 | UPnP | Maps the requested ports on the router (`serve --upnp`), renews them and removes them on exit; automated simulation plus a user log of real mapping with High ID |
 | Kad2 | Persistent session, source lookup, contact verification, IP filter and UDP obfuscation; advanced features incomplete |
 
-Explicit sharing, uploads and an ED2K queue exist as library APIs, not a complete RPC/CLI sharing service. Remaining gaps include Metalink, full WebDAV, credits, secure identification, AICH, source exchange, ED2K client-server obfuscation, Kad keyword search/publication, firewall testing and acting as a buddy.
+**Metalink v4/v3:** CLI and RPC import, file selection, ordered HTTP/HTTPS mirrors, failover, full-file and piece checksums, private staging and non-overwriting completion.
 
-### Next priorities
+**ED2K:** AICH damaged-block recovery and SX1/SX2 source exchange. Real aMule tests cover plain and mandatory obfuscated transfers, AICH, SX1 v3 source discovery and obfuscated Kad packets. SX2 is covered by protocol and internal integration tests.
 
-1. **Native Metalink:** mirrors and checksums for everyday HTTP downloads.
-2. **ED2K:** AICH and source exchange, with validation of received data and interoperability tests.
-3. **Later:** full WebDAV and Kad search/publishing.
-
-These are implementation priorities; these features are not yet available in the engine.
+Explicit sharing, uploads and an ED2K queue exist as library APIs, not a complete RPC/CLI sharing service. Remaining priorities include full WebDAV, credits, secure identification, ED2K client-server obfuscation, Kad keyword search/publication, firewall testing and acting as a buddy.
 
 ## Usage
 

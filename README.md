@@ -37,15 +37,11 @@ O teste enviado pelo usuário em 22/10/2026 confirma tráfego ED2K público, UPn
 | UPnP | Mapeia as portas pedidas no roteador (`serve --upnp`), renova e remove ao sair; testado automaticamente com roteador simulado; log do usuário confirma mapeamento real com ID alto |
 | Kad2 | Sessão persistente, lookup de fontes, verificação de contatos, filtro de IP e ofuscação UDP; recursos avançados incompletos |
 
-Compartilhamento explícito, upload e fila ED2K existem como API de biblioteca; não estão expostos como serviço de compartilhamento completo pelo RPC/CLI. Faltam, entre outros: Metalink, WebDAV completo, créditos, identificação segura, AICH, source exchange, ofuscação ED2K cliente-servidor, busca/publicação Kad, teste de firewall e papel de buddy.
+**Metalink v4/v3:** importação via CLI e RPC, seleção de arquivos, espelhos HTTP/HTTPS ordenados, failover, hashes do arquivo e por blocos, staging privado e conclusão sem sobrescrever arquivos existentes.
 
-### Próximas prioridades
+**ED2K:** recuperação AICH dos blocos danificados e Source Exchange SX1/SX2. Os testes com aMule real cobrem transferências normais, ofuscação obrigatória, AICH, descoberta de fonte SX1 v3 e pacotes Kad ofuscados. O SX2 é coberto por testes do protocolo e de integração interna.
 
-1. **Metalink nativo:** espelhos e checksums para downloads HTTP comuns.
-2. **ED2K:** AICH e source exchange, com validação dos dados recebidos e testes de interoperabilidade.
-3. **Depois:** WebDAV completo e busca/publicação Kad.
-
-São prioridades de implementação; essas funcionalidades ainda não estão disponíveis no motor.
+Compartilhamento explícito, upload e fila ED2K existem como API de biblioteca; não estão expostos como serviço de compartilhamento completo pelo RPC/CLI. Permanecem como prioridades WebDAV completo, créditos, identificação segura, ofuscação ED2K cliente-servidor, busca/publicação Kad, teste de firewall e papel de buddy.
 
 ## Uso
 
