@@ -1,0 +1,61 @@
+name: Publish verified Nibiru 0.3.2
+
+on:
+  push:
+    branches: [release/publish-verified-v0.3.2-20261202]
+    paths: [.github/workflows/publish-verified-0.3.2.yml]
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'linuxhell/nibiru-xtreme' && github.ref == 'refs/heads/release/publish-verified-v0.3.2-20261202'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 120abaab96c6bebb6e0a96b1c190814ba3010e6b
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Verify and reuse approved main CI artifacts
+        id: package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: 120abaab96c6bebb6e0a96b1c190814ba3010e6b
+          TRIGGER_RUN_ID: "46940959781"
+          REQUESTED_TAG: v0.3.2
+        run: python tools/prepare_release.py
+      - name: Require matching ADM main validation
+        id: adm
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: 120abaab96c6bebb6e0a96b1c190814ba3010e6b
+        run: python tools/wait_adm_validation.py
+      - name: Verify prepared payload checksums
+        shell: bash
+        run: cd assets && sha256sum --check --strict ./*.sha256
+      - name: Publish the audited main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.package.outputs.tag }}
+          TARGET_SHA: 120abaab96c6bebb6e0a96b1c190814ba3010e6b
+          ADM_SHA: ${{ steps.adm.outputs.adm_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$TAG" = v0.3.2
+          test "$TARGET_SHA" = "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          test "$ADM_SHA" = "$(gh api "repos/linuxhell/apocalipse-download-manager/git/ref/heads/main" --jq .object.sha)"
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG")
+          test "$(jq --arg ref "refs/tags/$TAG" '[.[] | select(.ref == $ref)] | length' <<< "$refs")" = 0
+          gh release create "$TAG" assets/* --repo "$GITHUB_REPOSITORY" --target "$TARGET_SHA" --title "Nibiru Xtreme $TAG" --notes-file RELEASE_NOTES.md
