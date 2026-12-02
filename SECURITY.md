@@ -64,8 +64,10 @@ One person maintains this project in their spare time. We aim to acknowledge rep
 ## Dependency review — 2026-12-02 / Revisão de dependências
 
 Esta branch atualiza as dependências com correções disponíveis, incluindo TLS,
-SSH/SFTP, Tokio, URL e primitivas criptográficas. FTP e SFTP agora usam versões
-que não dependem de `chrono`, sinalizado como sem manutenção.
+SSH/SFTP, Tokio, URL e primitivas criptográficas. Os builds nativos de FTP e SFTP não dependem mais de `chrono`, sinalizado
+como sem manutenção. O lockfile ainda contém `chrono` 0.4.45 via `russh-util`
+0.52.0 exclusivamente para wasm32 (RUSTSEC-2026-0543), fora dos executáveis
+Windows, Linux e macOS. Esse aviso também continua visível na auditoria.
 
 **Pendência conhecida:** `librqbit-utp` 0.7.0 depende de `ringbuf` 0.4.8,
 sinalizado por [RUSTSEC-2026-0293](https://rustsec.org/advisories/RUSTSEC-2026-0293).
@@ -77,8 +79,10 @@ pendente. O alerta permanece visível: não adicionamos uma exceção nem reduzi
 `cargo audit --deny warnings`.
 
 This branch updates dependencies with available fixes, including TLS, SSH/SFTP,
-Tokio, URL and cryptographic primitives. FTP and SFTP now use versions that no
-longer depend on the unmaintained `chrono` crate.
+Tokio, URL and cryptographic primitives. Native FTP and SFTP builds no longer depend on the unmaintained `chrono`
+crate. The lockfile still contains `chrono` 0.4.45 through the wasm32-only
+dependency of `russh-util` 0.52.0 (RUSTSEC-2026-0543), outside the Windows,
+Linux and macOS executables. This warning also remains visible in the audit.
 
 **Known outstanding advisory:** `librqbit-utp` 0.7.0 depends on `ringbuf` 0.4.8,
 flagged by [RUSTSEC-2026-0293](https://rustsec.org/advisories/RUSTSEC-2026-0293).
