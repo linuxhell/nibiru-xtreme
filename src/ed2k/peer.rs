@@ -475,8 +475,7 @@ impl Peer {
             result=tokio::time::timeout(Duration::from_secs(30),open)=>result.context(HandshakeTimedOut)??,
             _=cancelled(&cancel)=>bail!("ED2K transfer cancelled"),
         };
-        let mut peer =
-            Self::from_incoming_tuned(stream, file, info, known, tuning, cancel).await?;
+        let mut peer = Self::from_incoming_tuned(stream, file, info, known, tuning, cancel).await?;
         peer.remote_ip = Some(host);
         Ok(peer)
     }
