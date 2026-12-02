@@ -76,10 +76,11 @@ jobs:
           if-no-files-found: error
 
   publish:
-    # Publication requires an explicit dispatch after both projects are validated.
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    # The maintainer authorized publication after both projects pass validation.
+    if: github.event_name == 'workflow_run' || inputs.publish
     needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: write
       actions: read
@@ -88,6 +89,12 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
+      - name: Require matching ADM main validation
+        id: adm
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ needs.prepare.outputs.sha }}
+        run: python3 tools/wait_adm_validation.py
       - name: Verify prepared package
         env:
           GH_TOKEN: ${{ github.token }}
@@ -109,10 +116,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
           TARGET_SHA: ${{ needs.prepare.outputs.sha }}
+          ADM_SHA: ${{ steps.adm.outputs.adm_sha }}
         shell: bash
         run: |
           set -euo pipefail
           test "$TARGET_SHA" = "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          test "$ADM_SHA" = "$(gh api "repos/linuxhell/apocalipse-download-manager/git/ref/heads/main" --jq .object.sha)"
           test "$(git rev-parse HEAD)" = "$TARGET_SHA"
           refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG")
           test "$(jq --arg ref "refs/tags/$TAG" '[.[] | select(.ref == $ref)] | length' <<< "$refs")" = 0
