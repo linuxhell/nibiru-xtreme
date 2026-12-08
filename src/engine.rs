@@ -704,7 +704,11 @@ impl Engine {
         builder: reqwest::ClientBuilder,
         http1_only: bool,
     ) -> Result<reqwest::ClientBuilder> {
-        if cfg!(any(windows, target_os = "macos")) {
+        // Explicit certificate locations keep the previous loader, which honors them.
+        let custom_roots = ["SSL_CERT_FILE", "SSL_CERT_DIR"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some());
+        if cfg!(any(windows, target_os = "macos")) && !custom_roots {
             Ok(builder.use_preconfigured_tls(platform_tls(http1_only)?))
         } else {
             Ok(builder)
