@@ -89,6 +89,34 @@ const MAX_HTTP_RANGE_SIZE: u64 = 128 * 1024 * 1024;
 const MAX_HTTP_WORKERS: usize = 16;
 const HTTP2_CONNECTION_WINDOW: u32 = 16 * 1024 * 1024;
 
+/// TLS settings that delegate certificate validation to the operating system.
+fn platform_tls(http1_only: bool) -> Result<rustls::ClientConfig> {
+    use rustls_platform_verifier::BuilderVerifierExt;
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_platform_verifier()
+        .context("cannot use the system certificate verifier")?
+        .with_no_client_auth();
+    // reqwest does not set ALPN on a preconfigured TLS stack.
+    if !http1_only {
+        tls.alpn_protocols.push(b"h2".to_vec());
+    }
+    tls.alpn_protocols.push(b"http/1.1".to_vec());
+    Ok(tls)
+}
+
+#[cfg(test)]
+mod platform_tls_tests {
+    #[test]
+    fn system_verifier_keeps_protocol_negotiation() {
+        let tls = super::platform_tls(false).unwrap();
+        assert_eq!(tls.alpn_protocols, [b"h2".to_vec(), b"http/1.1".to_vec()]);
+        let tls = super::platform_tls(true).unwrap();
+        assert_eq!(tls.alpn_protocols, [b"http/1.1".to_vec()]);
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct HttpIdentity {
     origin: String,
@@ -554,7 +582,7 @@ impl Engine {
     }
 
     fn build(log: Arc<LogSink>, http1_only: bool) -> Result<Self> {
-        let client = Self::client_builder(http1_only)
+        let client = Self::os_trust(Self::client_builder(http1_only), http1_only)?
             .build()
             .context("failed to build HTTP client")?;
         Ok(Self {
@@ -663,7 +691,24 @@ impl Engine {
             }
             builder = builder.proxy(p);
         }
+        // A preconfigured TLS stack would ignore an additional root and cannot serve QUIC.
+        if !http3 && self.transport_options.ca_certificate.is_none() {
+            builder = Self::os_trust(builder, self.http1_only)?;
+        }
         builder.build().context("failed to build HTTP client")
+    }
+
+    /// Windows and macOS verifiers can complete a chain whose intermediate the server
+    /// omitted, as browsers do. Certificates are still fully validated.
+    fn os_trust(
+        builder: reqwest::ClientBuilder,
+        http1_only: bool,
+    ) -> Result<reqwest::ClientBuilder> {
+        if cfg!(any(windows, target_os = "macos")) {
+            Ok(builder.use_preconfigured_tls(platform_tls(http1_only)?))
+        } else {
+            Ok(builder)
+        }
     }
 
     /// Token buckets every received byte must pass (one per task, one global).
@@ -706,7 +751,7 @@ impl Engine {
 
     /// A client configured like the engine's own, for the diagnostics.
     pub fn probe_client() -> Result<Client> {
-        Self::client_builder(false)
+        Self::os_trust(Self::client_builder(false), false)?
             .pool_max_idle_per_host(64)
             .build()
             .context("failed to build HTTP client")

@@ -18,7 +18,7 @@ opt-level = 3
 
 [features]
 default = ["ftp", "sftp", "http3", "upnp"]
-ftp = ["dep:suppaftp", "dep:rustls", "dep:webpki-roots"]
+ftp = ["dep:suppaftp", "dep:webpki-roots"]
 sftp = ["dep:russh", "dep:russh-sftp"]
 http3 = ["reqwest/http3", "dep:tokio-util"]
 upnp = ["dep:igd-next", "dep:network-interface"]
@@ -37,7 +37,8 @@ url = "2"
 percent-encoding = "2"
 tokio-util = { version = "0.7", optional = true, features = ["io"] }
 suppaftp = { version = "13.1", optional = true, default-features = false, features = ["tokio-rustls-ring", "deprecated"] }
-rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
 webpki-roots = { version = "1", optional = true }
 tempfile = "3"
 flate2 = "1"
