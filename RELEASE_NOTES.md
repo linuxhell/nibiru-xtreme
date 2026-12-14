@@ -1,3 +1,19 @@
+# Nibiru Xtreme 0.3.4
+
+## Português brasileiro
+
+- Quando um servidor recusa um download HTTP (403, 401, 429...), o log do motor registra `http.error_details`: cabeçalhos úteis da resposta, apenas os nomes dos cookies que o servidor tentou criar (nunca os valores), o início da página de erro e um palpite do motivo (proteção anti-robô, autenticação, limite de requisições).
+
+Software alfa; não há garantia universal de desempenho, segurança ou ausência de bugs.
+
+## English
+
+- When a server refuses an HTTP download (403, 401, 429...), the engine log records `http.error_details`: useful response headers, only the names of cookies the server tried to set (never their values), the start of the error page and a best-guess reason (bot protection, authentication, rate limiting).
+
+Alpha software; no universal guarantee of performance, security or absence of bugs.
+
+---
+
 # Nibiru Xtreme 0.3.3
 
 ## Português brasileiro
