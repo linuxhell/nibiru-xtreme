@@ -1185,6 +1185,7 @@ impl Engine {
             }
         }
         if !status.is_success() {
+            self.log_http_failure(response).await;
             bail!("HTTP error: {status}");
         }
         if let Some(saved) = &saved {
@@ -2306,6 +2307,119 @@ fn suggested_worker_count(total: u64) -> usize {
         _ => 16,
     };
     workers.min(MAX_HTTP_WORKERS)
+}
+
+/// Response headers that help explain a refused request. Values of
+/// credentials-bearing headers (Set-Cookie, authentication challenges that may
+/// carry tokens) are never logged; Set-Cookie only contributes cookie names.
+const DIAGNOSTIC_RESPONSE_HEADERS: &[&str] = &[
+    "server",
+    "content-type",
+    "content-length",
+    "content-encoding",
+    "location",
+    "retry-after",
+    "via",
+    "x-cache",
+    "x-served-by",
+    "x-request-id",
+    "cf-ray",
+    "cf-mitigated",
+    "akamai-grn",
+    "x-akamai-error",
+    "x-datadome",
+    "x-sucuri-id",
+    "x-amzn-waf-action",
+    "x-amz-cf-id",
+    "x-iinfo",
+    "x-px",
+];
+
+/// Best-effort guess at who refused the request, from response evidence only.
+fn classify_http_failure(status: StatusCode, names: &[String], body: &str) -> &'static str {
+    let has = |needle: &str| names.iter().any(|name| name.contains(needle));
+    let body = body.to_ascii_lowercase();
+    if has("cf-ray") || has("cf-mitigated") || body.contains("just a moment") {
+        "cdn_bot_challenge_cloudflare"
+    } else if has("akamai") || body.contains("akamai") || body.contains("reference #") {
+        "cdn_bot_protection_akamai"
+    } else if has("datadome") || body.contains("datadome") {
+        "bot_protection_datadome"
+    } else if has("x-amzn-waf") || body.contains("request blocked") {
+        "waf_blocked_request"
+    } else if has("x-iinfo") || has("incap") || body.contains("incapsula") {
+        "bot_protection_imperva"
+    } else if status == StatusCode::UNAUTHORIZED {
+        "authentication_required"
+    } else if status == StatusCode::TOO_MANY_REQUESTS {
+        "rate_limited"
+    } else if body.contains("captcha") || body.contains("are you a robot") {
+        "captcha_or_bot_check"
+    } else if status == StatusCode::FORBIDDEN {
+        "forbidden_unknown_cause"
+    } else {
+        "http_error"
+    }
+}
+
+fn printable_snippet(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+impl Engine {
+    /// Records why the server refused the request: status, a safe subset of the
+    /// response headers, the cookie names it tried to set and the start of the
+    /// body (error pages and bot challenges are small and explain themselves).
+    async fn log_http_failure(&self, mut response: reqwest::Response) {
+        let status = response.status();
+        let mut parts = Vec::new();
+        let mut names = Vec::new();
+        for (name, value) in response.headers() {
+            let lower = name.as_str().to_ascii_lowercase();
+            names.push(lower.clone());
+            if DIAGNOSTIC_RESPONSE_HEADERS.contains(&lower.as_str()) {
+                let raw = value.to_str().unwrap_or("<binary>");
+                let shown: String = raw.chars().take(160).collect();
+                parts.push(format!("{lower}={shown}"));
+            }
+        }
+        let cookie_names: Vec<String> = response
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .filter_map(|value| value.split('=').next())
+            .map(|name| name.trim().to_owned())
+            .collect();
+        let mut body = Vec::new();
+        let read = async {
+            while body.len() < 600 {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                    _ => break,
+                }
+            }
+        };
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), read).await;
+        body.truncate(600);
+        let snippet = printable_snippet(&body);
+        let hint = classify_http_failure(status, &names, &snippet);
+        self.log.warn(
+            "http.error_details",
+            &format!(
+                "status={status} hint={hint} headers=[{}] set_cookie_names=[{}] header_names=[{}] body_start={snippet:?}",
+                parts.join("; "),
+                cookie_names.join(","),
+                names.join(","),
+            ),
+        );
+    }
 }
 
 fn redact_url(url: &Url) -> String {
