@@ -1,3 +1,19 @@
+# Nibiru Xtreme 0.3.5
+
+## Português brasileiro
+
+- Downloads em partes não falham mais quando um pedido de parte dá tempo esgotado ou perde a conexão (espelhos lentos como o do SourceForge): o pedido é repetido até 3 vezes, com espera crescente. Se o servidor continuar sem responder, as partes já verificadas ficam guardadas e o download retoma de onde parou, em vez de recomeçar do zero.
+
+Software alfa; não há garantia universal de desempenho, segurança ou ausência de bugs.
+
+## English
+
+- Segmented downloads no longer fail when a range request times out or loses its connection (slow mirrors such as SourceForge's): the request is retried up to 3 times with growing waits. If the server keeps not answering, the verified parts are kept and the download resumes where it stopped instead of restarting from zero.
+
+Alpha software; no universal guarantee of performance, security or absence of bugs.
+
+---
+
 # Nibiru Xtreme 0.3.4
 
 ## Português brasileiro
