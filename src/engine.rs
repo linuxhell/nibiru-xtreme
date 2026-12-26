@@ -1044,7 +1044,8 @@ impl Engine {
                 Err(error)
                     if error.is::<storage::checkpoints::BackgroundSyncError>()
                         || error.is::<retry::Throttled>()
-                        || error.is::<retry::BodyExhausted>() =>
+                        || error.is::<retry::BodyExhausted>()
+                        || error.is::<retry::TransportExhausted>() =>
                 {
                     return Err(error);
                 }

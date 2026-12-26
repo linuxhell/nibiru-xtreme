@@ -18,6 +18,21 @@ impl fmt::Display for BodyExhausted {
 }
 impl std::error::Error for BodyExhausted {}
 const MAX_RETRIES: usize = 5;
+/// Timeouts and dropped connections on a range GET are usually a slow or
+/// briefly overloaded mirror; retry them a few times before giving up.
+const MAX_TRANSPORT_RETRIES: usize = 3;
+
+/// A range GET kept failing in transport (timeout, refused or reset
+/// connection). The verified blocks stay on disk so a later resume continues;
+/// a fresh whole-file GET would hit the same server and start over from zero.
+#[derive(Debug)]
+pub(super) struct TransportExhausted;
+impl fmt::Display for TransportExhausted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HTTP range transport retry budget exhausted; verified blocks preserved")
+    }
+}
+impl std::error::Error for TransportExhausted {}
 const MAX_INLINE_WAIT: Duration = Duration::from_secs(30);
 
 /// Keep throttling distinguishable from unsupported ranges: falling back to a
@@ -99,6 +114,7 @@ async fn range_response_seeded(
     budget: Option<&Arc<Budget>>,
     mut initial: Option<Response>,
 ) -> Result<(Response, Option<Permit>)> {
+    let mut transport_retries = 0;
     for attempt in 0..=MAX_RETRIES {
         let permit = if let Some(budget) = budget {
             Some(budget.enter().await)
@@ -108,13 +124,44 @@ async fn range_response_seeded(
         let response = if let Some(response) = initial.take() {
             response
         } else {
-            request
-                .try_clone()
-                .ok_or_else(|| anyhow!("range GET cannot be retried"))?
-                .send()
-                .await
-                .map_err(reqwest::Error::without_url)
-                .with_context(|| format!("range worker {worker} request failed"))?
+            loop {
+                let sent = request
+                    .try_clone()
+                    .ok_or_else(|| anyhow!("range GET cannot be retried"))?
+                    .send()
+                    .await
+                    .map_err(reqwest::Error::without_url);
+                match sent {
+                    Ok(response) => break response,
+                    Err(error)
+                        if (error.is_timeout() || error.is_connect() || error.is_request())
+                            && transport_retries < MAX_TRANSPORT_RETRIES =>
+                    {
+                        transport_retries += 1;
+                        let wait = Duration::from_millis(500 << (transport_retries - 1));
+                        log.warn(
+                            "http.range_retry",
+                            &format!(
+                                "worker={worker} transport_error={} retry={transport_retries} wait_ms={}",
+                                if error.is_timeout() { "timeout" } else if error.is_connect() { "connect" } else { "request" },
+                                wait.as_millis()
+                            ),
+                        );
+                        tokio::time::sleep(wait).await;
+                    }
+                    Err(error)
+                        if error.is_timeout() || error.is_connect() || error.is_request() =>
+                    {
+                        return Err(anyhow::Error::new(error)
+                            .context(format!("range worker {worker} request failed"))
+                            .context(TransportExhausted));
+                    }
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("range worker {worker} request failed"));
+                    }
+                }
+            }
         };
         let status = response.status();
         if !matches!(
