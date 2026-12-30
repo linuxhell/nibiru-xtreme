@@ -17,6 +17,8 @@ const PROTOCOL_TTL: u64 = 600;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Hint {
+    #[serde(default)]
+    history: Vec<(u64, u64)>,
     workers: usize,
     goodput: u64,
     capacity_at: u64,
@@ -70,7 +72,8 @@ impl Profiles {
                 entries: BTreeMap::new(),
             });
         state.entries.retain(|key, hint| {
-            key.len() == 64
+            hint.history.len() <= 12
+                && key.len() == 64
                 && key.bytes().all(|b| b.is_ascii_hexdigit())
                 && hint.workers <= super::MAX_HTTP_WORKERS
                 && matches!(hint.protocol.as_str(), "" | "h1" | "h2" | "h3")
@@ -81,6 +84,15 @@ impl Profiles {
         }
     }
 
+    pub fn history(&self, key: &str) -> Vec<(u64, u64)> {
+        self.state
+            .lock()
+            .unwrap()
+            .entries
+            .get(key)
+            .map(|h| h.history.clone())
+            .unwrap_or_default()
+    }
     pub fn workers(&self, key: &str, maximum: usize) -> usize {
         let state = self.state.lock().unwrap();
         state
@@ -126,6 +138,10 @@ impl Profiles {
         }
         let rate = (u128::from(bytes) * 1000 / millis).min(u128::from(u64::MAX)) as u64;
         self.change(key, |hint| {
+            if hint.history.len() >= 12 {
+                hint.history.remove(0);
+            }
+            hint.history.push((now(), rate));
             let expired = !recent(hint.capacity_at, CAPACITY_TTL, now());
             // Within a 3% tie, prefer fewer streams. Slower samples expire and
             // are relearned instead of permanently locking in a bad setting.

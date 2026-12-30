@@ -599,3 +599,89 @@ async fn no_lock_file_is_left_after_a_download_finishes_or_fails() {
         .unwrap_err();
     assert!(!dir.path().join("failed.bin.nibiru-http.lock").exists());
 }
+
+#[tokio::test]
+async fn resumed_chunked_body_must_match_content_range() {
+    for (payload, success) in [("de", false), ("def", true), ("defg", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let destination = dir.path().join("file");
+        std::fs::write(&destination, b"abc").unwrap();
+        std::fs::write(
+            dir.path().join("file.nibiru-http.json"),
+            serde_json::json!({
+                "origin":url,"final_url":url,"etag":"\"same\"","total":6
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 4096];
+            let n = s.read(&mut buf).await.unwrap();
+            assert!(
+                String::from_utf8_lossy(&buf[..n])
+                    .to_lowercase()
+                    .contains("range: bytes=3-")
+            );
+            s.write_all(format!("HTTP/1.1 206 Partial Content\r\nETag: \"same\"\r\nContent-Range: bytes 3-5/6\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",payload.len(),payload).as_bytes()).await.unwrap();
+        });
+        let result = engine()
+            .download(
+                DownloadRequest {
+                    url,
+                    destination: destination.clone(),
+                },
+                Arc::new(AtomicBool::new(false)),
+                |_| {},
+            )
+            .await;
+        server.await.unwrap();
+        assert_eq!(result.is_ok(), success, "{result:?}");
+        assert_eq!(dir.path().join("file.nibiru-http.json").exists(), !success);
+        if success {
+            assert_eq!(std::fs::read(destination).unwrap(), b"abcdef");
+        }
+    }
+}
+
+#[tokio::test]
+async fn disconnect_before_first_byte_allows_retry_but_foreign_empty_file_is_preserved() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/file", listener.local_addr().unwrap());
+    let destination = dir.path().join("file");
+    let server = tokio::spawn(async move {
+        for body in ["", "abc", "abc"] {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 4096];
+            let _ = s.read(&mut buf).await.unwrap();
+            s.write_all(
+                format!("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n{body}")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        }
+    });
+    for success in [false, true, false] {
+        let result = engine()
+            .download(
+                DownloadRequest {
+                    url: url.clone(),
+                    destination: destination.clone(),
+                },
+                Arc::new(AtomicBool::new(false)),
+                |_| {},
+            )
+            .await;
+        assert_eq!(result.is_ok(), success, "{result:?}");
+        if success {
+            assert_eq!(std::fs::read(&destination).unwrap(), b"abc");
+            std::fs::write(&destination, b"").unwrap();
+        }
+    }
+    assert_eq!(std::fs::metadata(destination).unwrap().len(), 0);
+    server.await.unwrap();
+}

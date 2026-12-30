@@ -15,6 +15,7 @@ use tokio::{
 };
 
 pub mod bt;
+mod compat;
 pub mod ed2k;
 pub mod session;
 
@@ -28,6 +29,7 @@ use crate::{
 
 #[derive(Clone)]
 struct Task {
+    stats: crate::telemetry::SharedStats,
     created: std::time::Instant,
     io: Arc<tokio::sync::Mutex<()>>,
     status: String,
@@ -193,6 +195,7 @@ impl RpcServer {
                 tasks.insert(
                     gid.clone(),
                     Task {
+                        stats: Default::default(),
                         created: std::time::Instant::now(),
                         io: Arc::new(tokio::sync::Mutex::new(())),
                         status: "paused".into(),
@@ -348,26 +351,21 @@ impl RpcServer {
     }
 
     async fn dispatch(&self, method: &str, params: Vec<Value>) -> Result<Value> {
+        let method = compat::canonical(method);
         let result = self.dispatch_inner(method, params).await;
-        if matches!(
-            method,
-            "aria2.addUri"
-                | "nibiru.addUri"
-                | "aria2.addTorrent"
-                | "nibiru.addTorrent"
-                | "aria2.pause"
-                | "aria2.forcePause"
-                | "nibiru.pause"
-                | "aria2.unpause"
-                | "nibiru.resume"
-                | "aria2.remove"
-                | "aria2.forceRemove"
-                | "nibiru.remove"
-                | "aria2.removeDownloadResult"
-                | "nibiru.removeResult"
-                | "aria2.changeOption"
-                | "nibiru.changeOption"
-        ) {
+        if result.is_ok()
+            && matches!(
+                method,
+                "nibiru.addUri"
+                    | "nibiru.addTorrent"
+                    | "nibiru.addMetalink"
+                    | "nibiru.pause"
+                    | "nibiru.resume"
+                    | "nibiru.remove"
+                    | "nibiru.removeResult"
+                    | "nibiru.changeOption"
+            )
+        {
             self.touch();
         }
         result
@@ -379,7 +377,14 @@ impl RpcServer {
         let ed2k_gid = self.ed2k.as_ref().filter(|e| e.owns(gid));
         let options_at = |index: usize| params.get(index).and_then(Value::as_object);
         match method {
-            "aria2.getVersion" | "nibiru.getVersion" => {
+            "nibiru.getCapabilities" => Ok(json!({
+                "http":{"range":true,"http3":cfg!(feature="http3"),"resume":true,"webdavGet":true},
+                "ftp":{"enabled":cfg!(feature="ftp"),"implicitTls":cfg!(feature="ftp"),"explicitTls":cfg!(feature="ftp")},
+                "sftp":{"enabled":cfg!(feature="sftp"),"hostKeyRequired":true},
+                "bittorrent":self.bt.is_some(),"ed2k":self.ed2k.is_some(),
+                "limits":{"globalDownload":self.global_limit.rate().to_string()}
+            })),
+            "nibiru.getVersion" => {
                 let mut features = vec![
                     "HTTP",
                     "HTTPS",
@@ -434,7 +439,7 @@ impl RpcServer {
                 }
                 Ok(json!({"version":VERSION,"enabledFeatures":features}))
             }
-            "aria2.addUri" | "nibiru.addUri" => {
+            "nibiru.addUri" => {
                 let uri = params
                     .first()
                     .and_then(Value::as_array)
@@ -457,7 +462,7 @@ impl RpcServer {
                 }
                 self.add_uri(params).await
             }
-            "aria2.addMetalink" | "nibiru.addMetalink" => {
+            "nibiru.addMetalink" => {
                 use base64::Engine as _;
                 let encoded = params
                     .first()
@@ -508,7 +513,7 @@ impl RpcServer {
                 }
                 Ok(Value::Array(gids))
             }
-            "aria2.addTorrent" | "nibiru.addTorrent" => {
+            "nibiru.addTorrent" => {
                 let torrent = params
                     .first()
                     .and_then(Value::as_str)
@@ -517,7 +522,7 @@ impl RpcServer {
                     self.bt()?.add_torrent(torrent, options_at(2)).await?,
                 ))
             }
-            "aria2.tellStatus" | "nibiru.tellStatus" => {
+            "nibiru.tellStatus" => {
                 if let Some(bt) = bt_gid {
                     let keys: Option<Vec<String>> =
                         params.get(1).and_then(Value::as_array).map(|keys| {
@@ -540,7 +545,7 @@ impl RpcServer {
                 }
                 self.tell_status(params).await
             }
-            "aria2.pause" | "aria2.forcePause" | "nibiru.pause" => {
+            "nibiru.pause" => {
                 if let Some(bt) = bt_gid {
                     bt.pause(gid)?;
                     return Ok(Value::String(gid.to_owned()));
@@ -551,7 +556,7 @@ impl RpcServer {
                 }
                 self.pause(params).await
             }
-            "aria2.unpause" | "nibiru.resume" => {
+            "nibiru.resume" => {
                 if let Some(bt) = bt_gid {
                     bt.resume(gid)?;
                     return Ok(Value::String(gid.to_owned()));
@@ -562,7 +567,7 @@ impl RpcServer {
                 }
                 self.resume(params).await
             }
-            "aria2.remove" | "aria2.forceRemove" | "nibiru.remove" => {
+            "nibiru.remove" => {
                 if let Some(bt) = bt_gid {
                     bt.remove(gid)?;
                     return Ok(Value::String(gid.to_owned()));
@@ -573,7 +578,7 @@ impl RpcServer {
                 }
                 self.remove(params).await
             }
-            "aria2.removeDownloadResult" | "nibiru.removeResult" => {
+            "nibiru.removeResult" => {
                 if let Some(bt) = bt_gid {
                     bt.remove_result(gid)?;
                     self.purged.fetch_add(1, Ordering::AcqRel);
@@ -594,27 +599,53 @@ impl RpcServer {
                 }
                 Ok(Value::String("OK".into()))
             }
-            "aria2.changeOption" | "nibiru.changeOption" => {
-                if let (Some(bt), Some(options)) = (bt_gid, options_at(1)) {
+            "nibiru.changeOption" => {
+                let options = options_at(1).ok_or_else(|| anyhow!("missing options"))?;
+                validate_changes(
+                    options,
+                    if bt_gid.is_some() {
+                        &[
+                            "max-download-limit",
+                            "max-upload-limit",
+                            "select-file",
+                            "x-nibiru-sequential",
+                        ]
+                    } else {
+                        &["max-download-limit"]
+                    },
+                )?;
+                if let Some(bt) = bt_gid {
                     bt.change_option(gid, options)?;
-                } else if let Some(options) = options_at(1)
-                    && let Some(limit) = options
-                        .get("max-download-limit")
-                        .and_then(Value::as_str)
+                } else {
+                    let mut tasks = self.tasks.write().await;
+                    let task = tasks
+                        .get_mut(gid)
+                        .ok_or_else(|| anyhow!("unknown or unsupported gid"))?;
+                    let limit = options["max-download-limit"]
+                        .as_str()
                         .and_then(bt::parse_size)
-                    && let Some(task) = self.tasks.write().await.get_mut(gid)
-                {
+                        .ok_or_else(|| anyhow!("invalid download limit"))?;
                     task.limit.set_rate(limit);
-                    if let Some(saved) = task.persist.as_mut()
-                        && let Some(text) = options.get("max-download-limit")
-                    {
-                        saved.insert("max-download-limit".into(), text.clone());
+                    if let Some(saved) = task.persist.as_mut() {
+                        saved.insert(
+                            "max-download-limit".into(),
+                            options["max-download-limit"].clone(),
+                        );
                     }
                 }
                 Ok(Value::String("OK".into()))
             }
-            "aria2.changeGlobalOption" | "nibiru.changeGlobalOption" => {
-                if let Some(options) = options_at(0) {
+            "nibiru.changeGlobalOption" => {
+                {
+                    let options = options_at(0).ok_or_else(|| anyhow!("missing options"))?;
+                    validate_changes(
+                        options,
+                        if self.bt.is_some() {
+                            &["max-overall-download-limit", "max-overall-upload-limit"]
+                        } else {
+                            &["max-overall-download-limit"]
+                        },
+                    )?;
                     if let Some(limit) = options
                         .get("max-overall-download-limit")
                         .and_then(Value::as_str)
@@ -628,15 +659,15 @@ impl RpcServer {
                 }
                 Ok(Value::String("OK".into()))
             }
-            "aria2.getFiles" | "nibiru.getFiles" => match bt_gid {
+            "nibiru.getFiles" => match bt_gid {
                 Some(bt) => bt.files(gid),
                 None => Ok(json!([])),
             },
-            "aria2.getPeers" | "nibiru.getPeers" => match bt_gid {
+            "nibiru.getPeers" => match bt_gid {
                 Some(bt) => bt.peers(gid),
                 None => Ok(json!([])),
             },
-            "aria2.getGlobalStat" | "nibiru.getGlobalStat" => {
+            "nibiru.getGlobalStat" => {
                 let (active, down, up) = self.bt.as_ref().map(|bt| bt.totals()).unwrap_or_default();
                 let (ed2k_active, ed2k_speed) =
                     self.ed2k.as_ref().map(|e| e.totals()).unwrap_or_default();
@@ -682,9 +713,9 @@ impl RpcServer {
                     "numStoppedTotal": (stopped as u64 + self.purged.load(Ordering::Acquire)).to_string(),
                 }))
             }
-            "aria2.tellActive" | "nibiru.tellActive" => self.list_tasks("active", params).await,
-            "aria2.tellWaiting" | "nibiru.tellWaiting" => self.list_tasks("waiting", params).await,
-            "aria2.tellStopped" | "nibiru.tellStopped" => self.list_tasks("stopped", params).await,
+            "nibiru.tellActive" => self.list_tasks("active", params).await,
+            "nibiru.tellWaiting" => self.list_tasks("waiting", params).await,
+            "nibiru.tellStopped" => self.list_tasks("stopped", params).await,
             // Not part of aria2: whether tasks survive a restart and what was restored.
             // Not part of aria2: ED2K listener, server session, obfuscation mode and Kad in one reply.
             "nibiru.getEd2kStatus" => self
@@ -824,6 +855,7 @@ impl RpcServer {
         self.tasks.write().await.insert(
             gid.clone(),
             Task {
+                stats: Default::default(),
                 created: std::time::Instant::now(),
                 io: io.clone(),
                 status: "active".into(),
@@ -887,6 +919,16 @@ impl RpcServer {
         let log = self.log.clone();
         tokio::spawn(async move {
             let _lease = io.lock().await;
+            let Some(stats) = tasks
+                .read()
+                .await
+                .get(&gid)
+                .filter(|t| Arc::ptr_eq(&t.cancel, &cancel))
+                .map(|t| t.stats.clone())
+            else {
+                return;
+            };
+            let engine = engine.with_stats(stats);
             let progress_cancel = cancel.clone();
             let gid_progress = gid.clone();
             let tasks_progress = tasks.clone();
@@ -969,6 +1011,8 @@ impl RpcServer {
         Ok(json!({
             "gid": gid,
             "status": task.status,
+            "maxDownloadLimit": task.limit.rate().to_string(),
+            "diagnostics":task.stats.lock().ok().map(|s|s.snapshot(task.total.saturating_sub(task.completed))),
             "totalLength": task.total.to_string(),
             "completedLength": task.completed.to_string(),
             "downloadSpeed": task.speed.to_string(),
@@ -1050,6 +1094,27 @@ struct DirectSpec {
     limit: u64,
 }
 
+fn validate_changes(options: &serde_json::Map<String, Value>, allowed: &[&str]) -> Result<()> {
+    anyhow::ensure!(!options.is_empty(), "empty options");
+    for (key, v) in options {
+        anyhow::ensure!(allowed.contains(&key.as_str()), "unsupported option");
+        if key == "x-nibiru-sequential" && v.is_boolean() {
+            continue;
+        }
+        let value = v
+            .as_str()
+            .ok_or_else(|| anyhow!("expected option string"))?;
+        anyhow::ensure!(!value.trim().is_empty(), "empty option");
+        if key.ends_with("-limit") {
+            anyhow::ensure!(bt::parse_size(value).is_some(), "invalid limit");
+        }
+        if key == "x-nibiru-sequential" {
+            anyhow::ensure!(matches!(value, "true" | "false"), "invalid sequential flag");
+        }
+    }
+    Ok(())
+}
+
 fn direct_spec(
     uri: &str,
     options: Option<&serde_json::Map<String, Value>>,
@@ -1079,8 +1144,14 @@ fn direct_spec(
             ssh_identity: value("ssh-identity").map(PathBuf::from),
         },
         http: request_options(options)?,
-        limit: value("max-download-limit")
-            .and_then(bt::parse_size)
+        limit: options
+            .and_then(|o| o.get("max-download-limit"))
+            .map(|v| {
+                v.as_str()
+                    .and_then(bt::parse_size)
+                    .ok_or_else(|| anyhow!("invalid download limit"))
+            })
+            .transpose()?
             .unwrap_or(0),
     })
 }
@@ -1186,5 +1257,47 @@ mod auth_tests {
         assert!(!constant_time_eq(b"s3cret", b"s3cre"));
         assert!(!constant_time_eq(b"s3cret", b"s3crets"));
         assert!(!constant_time_eq(b"", b"x"));
+    }
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+    #[tokio::test]
+    async fn rejected_changes_leave_limits_intact() {
+        let log = Arc::new(LogSink::new(None).unwrap());
+        let rpc = RpcServer::new(Engine::new(log.clone()).unwrap(), log, String::new());
+        assert!(
+            rpc.dispatch(
+                "nibiru.changeOption",
+                vec![json!("absent"), json!({"max-download-limit":"1K"})]
+            )
+            .await
+            .is_err()
+        );
+        for value in [
+            json!({}),
+            json!({"max-overall-download-limit":"bad"}),
+            json!({"max-overall-download-limit":"1K","unknown":"3"}),
+        ] {
+            assert!(
+                rpc.dispatch("nibiru.changeGlobalOption", vec![value])
+                    .await
+                    .is_err()
+            );
+        }
+        assert_eq!(rpc.global_limit.rate(), 0);
+        rpc.dispatch(
+            "nibiru.changeGlobalOption",
+            vec![json!({"max-overall-download-limit":"2K"})],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            rpc.dispatch("nibiru.getCapabilities", vec![])
+                .await
+                .unwrap()["limits"]["globalDownload"],
+            "2048"
+        );
     }
 }

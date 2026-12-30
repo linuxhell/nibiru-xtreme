@@ -364,3 +364,9 @@ Corrige uma parada observada pelo usuário: download em 89,5% com 12 fontes, err
 - **Não provado:** que esta seja a causa do caso real do usuário (não há log do par nem da rede); e **a RPC
   (`serve --ed2k`) ainda faz uma passada só por tarefa**: aproveita o hashset guardado e o relatório, mas não
   espera nem pede fontes de novo (o ADM faz isso, ver `docs/ed2k-kad-native.md`).
+
+### Diagnóstico de transferências diretas
+
+O RPC autenticado `nibiru.getCapabilities` informa os protocolos presentes no processo e o limite global de download em bytes/s. `nibiru.tellStatus` inclui `maxDownloadLimit` e `diagnostics` para transferências diretas. Em HTTP, o diagnóstico mantém até 16 retentativas, 30 amostras de velocidade, o último intervalo solicitado por trabalhador e até 12 medições anteriores de capacidade do perfil de origem. As medições persistidas usam a mesma chave anonimizada e os mesmos critérios de qualidade da seleção de conexões.
+
+`etaSecondsQuartiles` é uma faixa indicativa calculada com os quartis das velocidades recentes. Fica nula quando há menos de quatro amostras, o volume restante é desconhecido ou o quartil inferior é zero. Não representa garantia de prazo. As opções inválidas de limite retornam erro RPC.

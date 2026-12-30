@@ -161,17 +161,27 @@ impl HttpIdentity {
 /// The lock that keeps two downloads from writing the same destination. It lives only while the
 /// download runs: the file is removed afterwards, so a finished or failed download leaves no
 /// `.nibiru-http.lock` next to it. A lock held by another download is never removed.
-struct DestinationLock {
-    file: Option<std::fs::File>,
+pub struct DestinationLock {
+    _file: Option<std::fs::File>,
     path: PathBuf,
 }
 
 impl DestinationLock {
-    fn acquire(destination: &Path) -> Result<Self> {
+    pub fn acquire(destination: &Path) -> Result<Self> {
         let mut path = destination.as_os_str().to_owned();
         path.push(".nibiru-http.lock");
         let path = PathBuf::from(path);
-        let file = StdOpenOptions::new()
+        if let Ok(metadata) = std::fs::symlink_metadata(&path) {
+            anyhow::ensure!(metadata.is_file(), "invalid destination lock path");
+        }
+        let mut options = StdOpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Deny replacement while any contender holds an open handle.
+            options.share_mode(3);
+        }
+        let file = options
             .create(true)
             .truncate(false)
             .read(true)
@@ -179,8 +189,19 @@ impl DestinationLock {
             .open(&path)?;
         file.try_lock()
             .context("download destination is already in use")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // An opener may have raced the previous holder's unlink.
+            let current = std::fs::symlink_metadata(&path)?;
+            let held = file.metadata()?;
+            anyhow::ensure!(
+                current.is_file() && current.dev() == held.dev() && current.ino() == held.ino(),
+                "download destination lock changed"
+            );
+        }
         Ok(Self {
-            file: Some(file),
+            _file: Some(file),
             path,
         })
     }
@@ -188,8 +209,9 @@ impl DestinationLock {
 
 impl Drop for DestinationLock {
     fn drop(&mut self) {
-        // Close the handle first (Windows cannot delete an open file), then remove the file.
-        drop(self.file.take());
+        // Unix unlinks under the lease. Windows denies deletion if a successor opened it.
+        #[cfg(windows)]
+        drop(self._file.take());
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -603,6 +625,11 @@ impl Engine {
             origin_limits: Arc::default(),
             expected_size: None,
         })
+    }
+
+    pub(crate) fn with_stats(mut self, stats: crate::telemetry::SharedStats) -> Self {
+        self.log = self.log.scoped(stats);
+        self
     }
 
     /// Experimental checkpoints for segmented downloads. Zero keeps final-only sync.
@@ -1189,7 +1216,7 @@ impl Engine {
             self.log_http_failure(response).await;
             bail!("HTTP error: {status}");
         }
-        if let Some(saved) = &saved {
+        let validated_total = if let Some(saved) = &saved {
             anyhow::ensure!(
                 status == StatusCode::PARTIAL_CONTENT && saved.matches(&parsed, &response),
                 "HTTP source changed or ignored validated resume; existing file preserved"
@@ -1221,6 +1248,7 @@ impl Engine {
                     .is_none_or(|n| existing.checked_add(n) == Some(total)),
                 "resume body length mismatch"
             );
+            Some(total)
         } else {
             anyhow::ensure!(
                 status != StatusCode::PARTIAL_CONTENT
@@ -1231,31 +1259,29 @@ impl Engine {
             if status == StatusCode::PARTIAL_CONTENT {
                 identity.total = Some(prefix_total(&response, RANGE_CHUNK_SIZE)?);
             }
+            anyhow::ensure!(
+                !fs::try_exists(&destination).await?,
+                "destination already exists"
+            );
             let temp = identity_path.with_extension("tmp");
             fs::write(&temp, serde_json::to_vec(&identity)?).await?;
             fs::rename(&temp, &identity_path).await?;
-        }
-        let resumed = existing > 0 && status == StatusCode::PARTIAL_CONTENT;
-        let response_len = if existing == 0 && status == StatusCode::PARTIAL_CONTENT {
-            Some(prefix_total(&response, RANGE_CHUNK_SIZE)?)
-        } else {
-            response.content_length()
+            identity.total
         };
-        let total = response_len.map(|len| if resumed { existing + len } else { len });
+        let resumed = saved.is_some();
+        let total = validated_total;
         anyhow::ensure!(
             self.expected_size
                 .is_none_or(|n| total.is_none_or(|total| total == n)),
             "HTTP length differs from Metalink size"
         );
 
+        // Delay creation until data arrives. Cancellation before byte one must
+        // never strand an empty destination or take ownership of a user's file.
         let mut file = if resumed {
-            OpenOptions::new().append(true).open(&destination).await?
+            Some(OpenOptions::new().append(true).open(&destination).await?)
         } else {
-            OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&destination)
-                .await?
+            None
         };
 
         let mut downloaded = if resumed { existing } else { 0 };
@@ -1273,13 +1299,15 @@ impl Engine {
                     None => break,
                 },
                 _ = log_ticker.tick() => {
-                    if cancelled.load(Ordering::Acquire){file.flush().await?;bail!("cancelled");}
+                    if cancelled.load(Ordering::Acquire){if let Some(f)=&mut file { f.flush().await?; }bail!("cancelled");}
                     telemetry.record(&self.log, downloaded, total, 1, false);
                     continue;
                 }
             };
             if cancelled.load(Ordering::Acquire) {
-                file.flush().await?;
+                if let Some(f) = &mut file {
+                    f.flush().await?;
+                }
                 self.log.warn(
                     "http.download_paused",
                     &format!(
@@ -1298,7 +1326,17 @@ impl Engine {
                 "HTTP body exceeds Metalink size"
             );
             Self::throttle(&self.limiters, chunk.len()).await;
-            file.write_all(&chunk).await?;
+            if chunk.is_empty() {
+                continue;
+            }
+            anyhow::ensure!(
+                total.is_none_or(|n| downloaded.saturating_add(chunk.len() as u64) <= n),
+                "HTTP body length mismatch"
+            );
+            if file.is_none() {
+                file = Some(fs::File::create_new(&destination).await?);
+            }
+            file.as_mut().unwrap().write_all(&chunk).await?;
             downloaded = downloaded.saturating_add(chunk.len() as u64);
 
             let now = Instant::now();
@@ -1330,7 +1368,11 @@ impl Engine {
             &format!("mode=single downloaded={downloaded} transfer_ms={transfer_ms}"),
         );
         let finalizing = Instant::now();
-        file.flush().await?;
+        if let Some(f) = &mut file {
+            f.flush().await?;
+        } else {
+            fs::File::create_new(&destination).await?;
+        }
         // A server may accept the prefix range and then ignore later ranges.
         // The segmented workers and checkpoint saver have already been joined
         // before falling back here. Keep their resume state if this GET fails;
@@ -1625,6 +1667,11 @@ impl Engine {
         );
         let mut set = JoinSet::new();
         let profile_key = self.profile_key(&parsed);
+        if let Some(stats) = &self.log.stats
+            && let Ok(mut s) = stats.lock()
+        {
+            s.origin_history = self.profiles.history(&profile_key);
+        }
         let initial_workers = if self.adaptive {
             self.profiles.workers(&profile_key, workers)
         } else {
@@ -1770,6 +1817,7 @@ impl Engine {
                         .header_wait_us
                         .fetch_add(requesting.elapsed().as_micros() as u64, Ordering::Relaxed);
                     metrics.ranges.fetch_add(1, Ordering::Relaxed);
+                    if let Some(stats)=&log.stats && let Ok(mut stats)=stats.lock(){stats.range(worker_id,start,end,response.version());}
                     match response.version() {
                         reqwest::Version::HTTP_10 | reqwest::Version::HTTP_11 => {
                             metrics.http1_ranges.fetch_add(1, Ordering::Relaxed);
@@ -2595,5 +2643,21 @@ mod capacity_limiter_regression {
         task.set_rate(10 << 20);
         engine.record_capacity(key.clone(), 4, 128 << 20, 4000, false);
         assert_eq!(engine.profiles.workers(&key, 16), 8);
+    }
+}
+
+#[cfg(test)]
+mod lease_tests {
+    use super::*;
+    #[test]
+    fn consecutive_leases_are_exclusive() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("test");
+        for _ in 0..20 {
+            let lease = DestinationLock::acquire(&target).unwrap();
+            assert!(DestinationLock::acquire(&target).is_err());
+            drop(lease);
+        }
+        assert!(!root.path().join("test.nibiru-http.lock").exists());
     }
 }
